@@ -22,6 +22,13 @@ function nullableStr(value: unknown): string | null {
  * Qty already received per PO item, summed over ALL documents and devices — the figure the
  * device needs to show real progress and to warn about over-receive before a push.
  *
+ * Only the lines of POs that a download sends (status CHECKED) are summed. The sum used to cover
+ * every receipt line of the whole history, of which a device never sees the biggest part: on 600
+ * thousand receipt lines it came to 200 thousand entries and about 125 MB in this Map. Now it is
+ * the size of the open POs. The item is filtered as well as the PO line because pos_receive_item
+ * has an index on item_master_id and none on purchase_item_id; the same assumption as in
+ * syncPush holds: a receipt line carries the item of its PO line (docs/invariants/sync-concurrency.md).
+ *
  * Cached for a few seconds because one chunked pull asks for it on every chunk; the cost is
  * that a PO list may be a moment behind a colleague's just-synced delivery.
  */
@@ -32,6 +39,18 @@ export async function getReceivedAggregate(db: Database = getDb()): Promise<Map<
         SELECT purchase_item_id, SUM(qty) AS received_qty
         FROM pos_receive_item
         WHERE purchase_item_id <> 0
+          AND item_master_id IN (
+            SELECT pi.item_master_id
+            FROM pos_purchase_item pi
+            JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
+            WHERE p.status = ${PULLABLE_PURCHASE_STATUS}
+          )
+          AND purchase_item_id IN (
+            SELECT pi.purchase_item_id
+            FROM pos_purchase_item pi
+            JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
+            WHERE p.status = ${PULLABLE_PURCHASE_STATUS}
+          )
         GROUP BY purchase_item_id
       `),
     )
