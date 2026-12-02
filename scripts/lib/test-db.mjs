@@ -8,8 +8,10 @@
 // - Foreign keys are stripped in the test schema so as not to depend on other
 //   tables that are not cloned.
 
+import { readFileSync } from 'node:fs'
 import mysql from 'mysql2/promise'
 import 'dotenv/config'
+import { readSqlStatements } from './sql-file.mjs'
 
 export const CLONED_TABLES = [
   'document_history',
@@ -79,6 +81,13 @@ export async function createTestSchema(options = {}) {
       await connection.query(`DROP TABLE IF EXISTS \`${table}\``)
       await connection.query(ddl)
       log(`  - ${table} ok`)
+    }
+
+    // The indexes that StockOps asks the ERP's DBA for (scripts/sql/stockops-indexes.sql), so the
+    // tests run against the same indexes as a tenant that has them.
+    const indexSql = readFileSync(new URL('../sql/stockops-indexes.sql', import.meta.url), 'utf8')
+    for (const statement of readSqlStatements(indexSql)) {
+      await connection.query(statement)
     }
 
     await connection.query('SET FOREIGN_KEY_CHECKS = 1')

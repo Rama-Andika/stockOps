@@ -89,7 +89,7 @@ PDT pulls `CHECKED` POs + master data into Dexie → operator scans and enters q
 
 ### Invariants that are easy to break
 
-- **Never alter the admin schema** (no migrations, no Drizzle Kit against the real DB). Only read/write rows in existing tables. Any extra state must fit into existing columns — e.g. session idempotency key in `pos_receive.note` (`PDT|SESS=<uuid>;DEV=…;USR=…`) and over-receive flags in `pos_receive_item.memo` (`PDT|OVER;ORD=…;TOT=…;EXC=…`); see `src/core/receiving/memo.ts`.
+- **Never alter the admin schema** (no migrations, no Drizzle Kit against the real DB). Only read/write rows in existing tables. **One exception:** the two indexes in `scripts/sql/stockops-indexes.sql` (why: [docs/invariants/sync-concurrency.md](docs/invariants/sync-concurrency.md)), created by hand by the owner or the ERP's DBA, never by the app; the app must stay correct without them. Any extra state must fit into existing columns — e.g. session idempotency key in `pos_receive.note` (`PDT|SESS=<uuid>;DEV=…;USR=…`) and over-receive flags in `pos_receive_item.memo` (`PDT|OVER;ORD=…;TOT=…;EXC=…`); see `src/core/receiving/memo.ts`.
 - **Bigint IDs are always strings/BigInt, never `number`** — real IDs exceed 2^53. IDs are generated server-side: `(millis + 2^56 × appIdx) × 10 + randomDigit`, with PDT appIdx = 2 and admin = 1 (`src/core/identity/ids.ts`).
 - Document numbers `IN<MMYY><NNNN>` use a per-month counter and are assigned only at sync time.
 - Financial fields (`amount`, discounts, `total_amount`, `total_tax`) are **recomputed server-side** from PO data at sync, prorated by received qty, rounded half-up to 2 decimals (`src/core/money/receive-finance.ts`).
