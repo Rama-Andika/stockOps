@@ -12,6 +12,7 @@ import {
 import {
   DIAG_EVENT,
   DIAG_LAST_PUSH_META_KEY,
+  type DiagDetail,
   type DiagEntryInput,
 } from '~/core/contracts/diag-events'
 import type {
@@ -55,6 +56,16 @@ async function safeLog(repo: LocalRepository, entry: DiagEntryInput): Promise<vo
   } catch {
     // Ignore: see above.
   }
+}
+
+/**
+ * `detail` plus the id of the server request that answered, when the server sent one. That id is on
+ * every server log line of the push, so it is what lets IT match an entry of this trail (or a row
+ * of its CSV export) to the server log. A server older than the field sends none, and the key is
+ * then left out.
+ */
+function withRequestId(detail: DiagDetail, requestId: string | undefined): DiagDetail {
+  return requestId ? { ...detail, requestId } : detail
 }
 
 /**
@@ -469,12 +480,15 @@ export async function syncOutbox(
             event: DIAG_EVENT.PUSH_SESSION_OVER_RECEIVE,
             message: `Dokumen ${result.number ?? '-'} masuk dengan kelebihan terima.`,
             sessionId: result.sessionId,
-            detail: {
-              number: result.number ?? null,
-              excessTotal: result.excessTotal,
-              lines: result.lines.length,
-              overLines: result.lines.filter((line) => line.overReceive).length,
-            },
+            detail: withRequestId(
+              {
+                number: result.number ?? null,
+                excessTotal: result.excessTotal,
+                lines: result.lines.length,
+                overLines: result.lines.filter((line) => line.overReceive).length,
+              },
+              response.requestId,
+            ),
           })
         }
       } else {
@@ -488,7 +502,10 @@ export async function syncOutbox(
             event: DIAG_EVENT.PUSH_SESSION_REJECTED,
             message: `Sesi ditolak server (${code}): ${message}`,
             sessionId: result.sessionId,
-            detail: { code, lines: result.lines.length, qty: sessionQtyTotal(result) },
+            detail: withRequestId(
+              { code, lines: result.lines.length, qty: sessionQtyTotal(result) },
+              response.requestId,
+            ),
           })
         } else {
           await repo.markFailed(result.sessionId, message, code)
@@ -498,11 +515,14 @@ export async function syncOutbox(
             event: DIAG_EVENT.PUSH_SESSION_FAILED,
             message,
             sessionId: result.sessionId,
-            detail: {
-              code: code || null,
-              lines: result.lines.length,
-              qty: sessionQtyTotal(result),
-            },
+            detail: withRequestId(
+              {
+                code: code || null,
+                lines: result.lines.length,
+                qty: sessionQtyTotal(result),
+              },
+              response.requestId,
+            ),
           })
         }
         failed += 1
@@ -540,7 +560,7 @@ export async function syncOutbox(
     category: 'sync',
     event: DIAG_EVENT.PUSH_RUN,
     message: `Kirim selesai: ${synced} berhasil, ${failed} gagal dari ${payloads.length} dokumen.`,
-    detail: { attempted: payloads.length, synced, failed },
+    detail: withRequestId({ attempted: payloads.length, synced, failed }, response.requestId),
   })
   // Diagnostics only, shown on the screen as "Kirim terakhir". It records that a push RAN and got
   // an answer — not that every document in it succeeded.

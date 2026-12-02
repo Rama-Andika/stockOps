@@ -14,6 +14,8 @@ import {
 } from '~/server/db/schema'
 import { addDays, toMysqlDate, toMysqlDateTime } from '~/server/db/sql-utils'
 import { serverEnv } from '~/server/env'
+import { createLogger } from '~/server/logging/logger'
+import { withReference } from '~/server/logging/public-error'
 import { checkCredentialRevocations, UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { buildNumber, buildPrefix } from '~/core/identity/doc-number'
 import { IdGenerator, maxIdForApp, minIdForApp } from '~/core/identity/ids'
@@ -40,6 +42,8 @@ import type {
   ReceiveSessionInput,
   SyncSessionResult,
 } from '~/core/contracts/schemas'
+
+const log = createLogger('sync')
 
 type Row = Record<string, unknown>
 
@@ -604,6 +608,10 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
     (credential) => !revokedIds.has(credential.userId),
   )
   if (!deviceAuthorized) {
+    log.warn(
+      { deviceId: input.deviceId, sessions: input.sessions.length },
+      'perangkat tidak berwenang',
+    )
     return {
       results: input.sessions.map((session) =>
         failed(session, 'UNAUTHORIZED', UNAUTHORIZED_MESSAGE),
@@ -616,15 +624,19 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
   const results: SyncSessionResult[] = []
   for (const session of input.sessions) {
     try {
-      results.push(await processSession(ctx, session))
+      const result = await processSession(ctx, session)
+      results.push(result)
+      if (result.status === 'FAILED') {
+        log.warn({ sessionId: session.sessionId, code: result.code }, 'sesi tidak diterima')
+      }
     } catch (error) {
       // Internal details (SQL, lock names) stay in the server log only.
-      console.error(`[sync] sesi ${session.sessionId} gagal:`, error)
+      log.error({ err: error, sessionId: session.sessionId }, 'sesi gagal diproses')
       results.push(
         failed(
           session,
           'SERVER_ERROR',
-          'Kesalahan server saat menyimpan dokumen. Coba kirim ulang.',
+          withReference('Kesalahan server saat menyimpan dokumen. Coba kirim ulang.', error),
         ),
       )
     }
@@ -632,6 +644,17 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
 
   // "Already received" aggregate changed => bust cache so subsequent pulls are accurate.
   invalidateCache('receivedAggregate')
+
+  const notAccepted = results.filter((result) => result.status === 'FAILED').length
+  log.info(
+    {
+      deviceId: input.deviceId,
+      sessions: results.length,
+      synced: results.length - notAccepted,
+      failed: notAccepted,
+    },
+    'push selesai',
+  )
 
   return { results, revoked, serverTime: new Date().toISOString() }
 }

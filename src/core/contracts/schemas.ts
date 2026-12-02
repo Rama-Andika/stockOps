@@ -253,6 +253,12 @@ export const pushResultSchema = z.object({
   results: z.array(syncSessionResultSchema),
   revoked: checkCredentialsResultSchema.shape.revoked,
   serverTime: z.string(),
+  /**
+   * Id of the server request that handled this push; every server log line of the push carries
+   * it. Optional on purpose: a server older than this field does not send it, and a device older
+   * than this field ignores it.
+   */
+  requestId: z.string().optional(),
 })
 
 export type PushResult = z.infer<typeof pushResultSchema>
@@ -282,3 +288,28 @@ export const overReceiveWorklistRowSchema = z.object({
 })
 
 export type OverReceiveWorklistRow = z.infer<typeof overReceiveWorklistRowSchema>
+
+/* ------------------------------------------------------------------ */
+/* Error reports from the browser                                      */
+/* ------------------------------------------------------------------ */
+
+/** Longest text of each field. The browser cuts to these before sending; the schema refuses more. */
+export const CLIENT_ERROR_LIMITS = {
+  name: 100,
+  message: 500,
+  route: 300,
+  stack: 2000,
+  userAgent: 300,
+} as const
+
+export const clientErrorInputSchema = z.object({
+  credentials: z.array(credentialFingerprintSchema).max(500).default([]),
+  origin: z.enum(['error', 'unhandledrejection']),
+  name: z.string().max(CLIENT_ERROR_LIMITS.name),
+  message: z.string().max(CLIENT_ERROR_LIMITS.message),
+  route: z.string().max(CLIENT_ERROR_LIMITS.route),
+  stack: z.string().max(CLIENT_ERROR_LIMITS.stack).optional(),
+  userAgent: z.string().max(CLIENT_ERROR_LIMITS.userAgent).optional(),
+})
+
+export type ClientErrorInput = z.infer<typeof clientErrorInputSchema>

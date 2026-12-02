@@ -60,7 +60,7 @@ npm start              # http://localhost:3000 (https bila TLS_CERT_FILE & TLS_K
 >
 > Penolakan ini baru terjadi pada permintaan database pertama (mis. login PDT), **bukan** saat `npm start`:
 > server tetap menyala dan menampilkan "StockOps berjalan di ...", PDT hanya melihat "Server sedang
-> bermasalah", sedangkan alasan lengkapnya (`[env] Konfigurasi produksi tidak aman: ...`) tercetak di
+> bermasalah", sedangkan alasan lengkapnya (`Konfigurasi produksi tidak aman: ...`, pada baris log dengan scope `env`) tercetak di
 > konsol server. Setelah mengubah `.env`, jalankan ulang `npm start` dari **folder root proyek** (di sanalah
 > `.env` dibaca). Gunakan user database khusus (bukan `root`) dengan password tidak kosong.
 
@@ -438,6 +438,67 @@ Beberapa keputusan yang penting dipahami sebelum mengubahnya:
 - **Unduhan bisa ditelan WebView.** Sebagian WebView Android tanpa `DownloadListener` mengabaikan
   unduhan Blob tanpa pesan. Karena itu ekspor jatuh ke clipboard (ringkasan, bukan seluruh CSV —
   2000 baris tidak akan lolos sebagai satu pesan chat) dan mengatakannya kepada operator.
+
+### 6.4 Log server & deploy dengan Docker
+
+Log server ditulis oleh `createLogger` (`src/server/logging/logger.ts`, pino): satu objek JSON per
+baris, ke **standard output selalu**, dan ke berkas harian `app.<tanggal>.<n>.log` bila
+`LOG_TO_FILE=1`. Isi tiap baris: `level`, `time` (zona waktu proses, lengkap dengan offset),
+`scope` (`auth`, `pull`, `sync`, `health`, `env`, `client`), `reqId`, dan field kejadian.
+Error ditulis di field `err`: SQL tanpa nilai parameter, kode/errno MySQL, dan baris stack — teks
+error asli tidak ikut, karena pesan error Drizzle mengulang semua nilai parameter.
+
+| Variabel | Arti | Bawaan |
+| --- | --- | --- |
+| `LOG_LEVEL` | `trace`, `debug`, `info`, `warn`, `error` | `info` |
+| `LOG_TO_FILE` | `1` = tulis juga ke berkas harian | mati |
+| `LOG_DIR` | folder berkas log (relatif terhadap folder tempat server dijalankan) | `logs`; di Docker dipatok `/logs` |
+| `LOG_RETENTION_DAYS` | berkas lebih lama dari ini dihapus oleh aplikasi | 30 |
+
+**Mencari satu kejadian.** Setiap request ke server diberi id (mis. `20261125-101530-k7q2m`) yang
+ada di header `X-Request-Id`, di setiap baris log request itu, dan — untuk kirim data — di
+log diagnostik device (`detail.requestId`, ikut di ekspor CSV). Kegagalan server yang sampai ke
+operator berakhir dengan `(Kode: KATEGORI#id)`; id itulah yang dicari:
+
+```bash
+docker compose -p <project> logs app | grep <id>
+grep <id> logs/app.*.log
+```
+
+Kirim yang tidak pernah sampai ke server (offline, timeout) memang tidak punya id; log device
+mencatatnya sebagai `PUSH_TRANSPORT_FAILED`.
+
+**Docker.** `docker-compose.yml` ikut di setiap paket rilis (tanpa Dockerfile). Perintah, variabel,
+rollback, dan cara pindah dari container buatan tangan ada di
+[docs/invariants/docker-deploy.md](docs/invariants/docker-deploy.md). Folder `logs` di samping
+`stockops.env` dibuat sekali (`mkdir <folder deploy>/logs`) sebelum `up` pertama.
+
+**Tanpa Docker.** Jalankan `npm run serve:staging` atau `serve:production` di bawah pengelola proses
+yang merotasi standard output. Contoh unit systemd (**belum diuji di server**; sesuaikan path dan
+lokasi `node`):
+
+```ini
+[Unit]
+Description=StockOps (staging)
+After=network.target
+
+[Service]
+User=oxy
+WorkingDirectory=/home/oxy/web-server/oxy-stockops-staging-5005/releases/<rilis>
+EnvironmentFile=/home/oxy/web-server/oxy-stockops-staging-5005/stockops.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node scripts/serve.mjs
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Isi `stockops.env` memuat `APP_ENV=staging` (atau `production`) dan, bila ingin berkas log,
+`LOG_TO_FILE=1` dengan `LOG_DIR` berupa path absolut yang bisa ditulis `User` di atas. Jangan
+menjalankan server dengan `nohup node ... > out.log`: berkas itu tumbuh tanpa batas karena standard
+output tidak dirotasi oleh aplikasi.
 
 ## 7. Keterbatasan yang Disadari
 

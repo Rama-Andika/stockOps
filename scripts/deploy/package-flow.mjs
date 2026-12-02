@@ -151,6 +151,9 @@ export function runPackage({ env, options = {}, deps }) {
       log('  4. Pasang dependensi produksi: npm ci --omit=dev')
       log(`  5. Jalankan: npm run serve:${env}`)
       log(
+        '  Server dengan Docker: ikuti docs/invariants/docker-deploy.md (docker-compose.yml ada di paket ini).',
+      )
+      log(
         '  Rollback: jalankan lagi folder rilis sebelumnya (jangan menghapusnya sebelum rilis baru terbukti sehat).',
       )
     }

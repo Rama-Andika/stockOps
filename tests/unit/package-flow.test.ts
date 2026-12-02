@@ -88,6 +88,7 @@ describe('runPackage', () => {
     expect(s.text()).toContain('PAKET SIAP')
     expect(s.text()).toContain('npm run serve:production')
     expect(s.text()).toContain('npm ci --omit=dev')
+    expect(s.text()).toContain('docs/invariants/docker-deploy.md')
   })
 
   it('passes --base-path on to the build', () => {

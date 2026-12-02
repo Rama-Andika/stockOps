@@ -1,4 +1,5 @@
 import { DIAG_EVENT, DIAG_STACK_MAX } from '~/core/contracts/diag-events'
+import { reportClientError } from '~/features/diagnostics/report-to-server'
 import { recordDiag } from '~/features/diagnostics/trail'
 
 /**
@@ -44,6 +45,7 @@ export function installErrorTrap(): void {
       message: `${event.message || 'Kesalahan tanpa pesan'}${where}`,
       detail: stack ? { stack } : undefined,
     })
+    reportClientError(event.error ?? event.message, 'error')
   })
 
   window.addEventListener('unhandledrejection', (event) => {
@@ -62,5 +64,6 @@ export function installErrorTrap(): void {
       message,
       detail: stack ? { stack } : undefined,
     })
+    reportClientError(reason, 'unhandledrejection')
   })
 }

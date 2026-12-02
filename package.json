@@ -46,6 +46,8 @@
     "drizzle-orm": "^0.45.3",
     "lucide-react": "^1.48.0",
     "mysql2": "^3.24.4",
+    "pino": "^10.4.0",
+    "pino-roll": "^4.0.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "zod": "^4.6.5",

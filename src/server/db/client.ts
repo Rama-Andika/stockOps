@@ -8,6 +8,7 @@ import {
   isProductionRuntime,
   serverEnv,
 } from '~/server/env'
+import { createLogger } from '~/server/logging/logger'
 
 export type Database = MySql2Database<typeof schema>
 
@@ -45,7 +46,10 @@ export function getPool(): mysql.Pool {
       try {
         assertProductionSecrets()
       } catch (error) {
-        console.error('[env]', error instanceof Error ? error.message : error)
+        createLogger('env').error(
+          { reason: error instanceof Error ? error.message : String(error) },
+          'konfigurasi produksi ditolak',
+        )
         throw error
       }
     }

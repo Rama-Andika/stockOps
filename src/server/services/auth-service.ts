@@ -3,11 +3,15 @@ import { getDb, type Database } from '~/server/db/client'
 import { sysuser } from '~/server/db/schema'
 import { computeFingerprint, safeEqual, verifyLegacyPassword } from '~/server/crypto/credentials'
 import { serverEnv } from '~/server/env'
+import { createLogger } from '~/server/logging/logger'
+import { withReference } from '~/server/logging/public-error'
 import type {
   CheckCredentialsResult,
   CredentialFingerprint,
   LoginResult,
 } from '~/core/contracts/schemas'
+
+const log = createLogger('auth')
 
 export interface LoginInput {
   loginId: string
@@ -65,11 +69,11 @@ export async function loginOnline(input: LoginInput, dbOverride?: Database): Pro
     }
   } catch (error) {
     // Internal details (SQL, host, driver) stay in the server log only.
-    console.error('[auth] loginOnline gagal:', error)
+    log.error({ err: error, fn: 'loginOnline' }, 'loginOnline gagal')
     return {
       ok: false,
       code: 'SERVER_ERROR',
-      message: 'Server sedang bermasalah. Coba lagi beberapa saat lagi.',
+      message: withReference('Server sedang bermasalah. Coba lagi beberapa saat lagi.', error),
     }
   }
 }

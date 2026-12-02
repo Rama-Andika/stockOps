@@ -1,5 +1,7 @@
 import { createServerFn } from '@tanstack/react-start'
 import { checkCredentialsInputSchema, loginInputSchema } from '~/core/contracts/schemas'
+import { createLogger } from '~/server/logging/logger'
+import { withReference } from '~/server/logging/public-error'
 import { checkCredentialRevocations, loginOnline } from '~/server/services/auth-service'
 
 /**
@@ -19,7 +21,9 @@ export const checkCredentialsFn = createServerFn({ method: 'POST' })
       return { revoked: await checkCredentialRevocations(data.credentials) }
     } catch (error) {
       // Internal details (SQL, host) stay in the server log only.
-      console.error('[auth] cek kredensial gagal:', error)
-      throw new Error('Server gagal memeriksa kredensial. Coba lagi beberapa saat lagi.')
+      createLogger('auth').error({ err: error, fn: 'checkCredentialsFn' }, 'cek kredensial gagal')
+      throw new Error(
+        withReference('Server gagal memeriksa kredensial. Coba lagi beberapa saat lagi.', error),
+      )
     }
   })

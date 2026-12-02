@@ -7,6 +7,7 @@
 //
 // Run: npm run build && npm start
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { stat, readFile } from 'node:fs/promises'
@@ -14,6 +15,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { normalizeBasePath } from './lib/base-path.mjs'
 import { loadAppEnv } from './lib/load-env.mjs'
+import { createRequestId } from './lib/request-id.mjs'
 
 // Load environment according to mode (supports staging, production, or default server env)
 const { mode } = loadAppEnv()
@@ -82,6 +84,23 @@ let handlerPromise
 function getHandler() {
   handlerPromise ??= import(serverEntry)
   return handlerPromise
+}
+
+// One AsyncLocalStorage shared with the bundled server code (src/server/logging/log-context.ts):
+// every log line written while a request runs carries that request's id.
+const logContextKey = Symbol.for('stockops.logContext')
+const logContext = (globalThis[logContextKey] ??= new AsyncLocalStorage())
+
+/** Hands a request to the server bundle, labelled with an id that its log lines carry. */
+async function forwardToServer(req, res) {
+  const mod = await getHandler()
+  const requestId = createRequestId()
+  // Set before the call, so the id is also on the 500 answer when the bundle throws.
+  res.setHeader('X-Request-Id', requestId)
+  const response = await logContext.run({ reqId: requestId }, () =>
+    mod.default.fetch(toWebRequest(req)),
+  )
+  await sendWebResponse(res, response)
 }
 
 function isServerRequest(pathname) {
@@ -188,9 +207,7 @@ async function handleRequest(req, res) {
       // If the request starts with the base path
       if (pathname.startsWith(basePath)) {
         if (isServerRequest(pathname)) {
-          const mod = await getHandler()
-          const response = await mod.default.fetch(toWebRequest(req))
-          await sendWebResponse(res, response)
+          await forwardToServer(req, res)
           return
         }
         // Static asset or SPA route under the subpath:
@@ -210,9 +227,7 @@ async function handleRequest(req, res) {
 
       // Allow server functions or existing static assets even if proxy stripped prefix
       if (isServerRequest(pathname)) {
-        const mod = await getHandler()
-        const response = await mod.default.fetch(toWebRequest(req))
-        await sendWebResponse(res, response)
+        await forwardToServer(req, res)
         return
       }
       await serveStatic(res, pathname)
@@ -221,15 +236,18 @@ async function handleRequest(req, res) {
 
     // Standard root deployment (basePath === '/')
     if (isServerRequest(pathname)) {
-      const mod = await getHandler()
-      const response = await mod.default.fetch(toWebRequest(req))
-      await sendWebResponse(res, response)
+      await forwardToServer(req, res)
       return
     }
     await serveStatic(res, pathname)
   } catch (error) {
     // Details stay in the server log; the client only receives a generic message.
-    console.error('[serve] request gagal:', error)
+    // Never print the raw error: a database error can repeat SQL parameter values in it.
+    const detail =
+      error instanceof Error
+        ? `${error.name}: ${error.message.split('\nparams:')[0]}`
+        : typeof error
+    console.error('[serve] request gagal:', detail)
     res.statusCode = 500
     res.setHeader('Content-Type', 'text/plain; charset=utf-8')
     res.end('Internal error')
@@ -276,3 +294,13 @@ server.listen(port, '0.0.0.0', () => {
     console.log('Isi TLS_CERT_FILE dan TLS_KEY_FILE untuk mengaktifkan https (lihat README).')
   }
 })
+
+// `docker stop` sends SIGTERM, and Node then ends at once. Write the lines the daily log file still
+// holds first (src/server/logging/file-destination.ts sets the global once file logging has
+// started; it is undefined before the first server request or when LOG_TO_FILE is off).
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    globalThis.__stockopsFileLogging?.flush()
+    process.exit(0)
+  })
+}

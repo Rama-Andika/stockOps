@@ -1,5 +1,7 @@
 import { createServerFn } from '@tanstack/react-start'
 import { pullInputSchema } from '~/core/contracts/schemas'
+import { createLogger } from '~/server/logging/logger'
+import { withReference } from '~/server/logging/public-error'
 import { UNAUTHORIZED_MESSAGE, assertAuthorizedDevice } from '~/server/services/auth-service'
 import { pullChunk } from '~/server/services/pull-service'
 
@@ -23,7 +25,9 @@ export const pullDataFn = createServerFn({ method: 'POST' })
       // The "not authenticated" message is meant for the user; anything else is
       // internal (SQL, host) and stays in the server log only.
       if (error instanceof Error && error.message === UNAUTHORIZED_MESSAGE) throw error
-      console.error(`[pull] ${data.kind} gagal:`, error)
-      throw new Error('Server gagal menyiapkan data. Coba lagi beberapa saat lagi.')
+      createLogger('pull').error({ err: error, kind: data.kind }, 'unduh data gagal')
+      throw new Error(
+        withReference('Server gagal menyiapkan data. Coba lagi beberapa saat lagi.', error),
+      )
     }
   })

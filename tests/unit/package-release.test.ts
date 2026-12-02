@@ -94,9 +94,11 @@ describe('package-release', () => {
       'scripts/serve.mjs',
       'scripts/lib/base-path.mjs',
       'scripts/lib/load-env.mjs',
+      'scripts/lib/request-id.mjs',
       'package.json',
       'package-lock.json',
       '.env.example',
+      'docker-compose.yml',
     ]) {
       expect(entries, file).toContain(file)
     }

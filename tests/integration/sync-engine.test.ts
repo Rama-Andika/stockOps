@@ -393,6 +393,32 @@ describe('sinkronisasi end-to-end (klien Dexie <-> server <-> MySQL)', () => {
       expect((await repo.getSession(session.sessionId))?.status).toBe(SESSION_STATUS.SYNCED)
     })
 
+    it('menyimpan id request server pada log kirim bila server mengirimnya', async () => {
+      await finalizedSession('INV-R1')
+      const withId: SyncTransport = {
+        ...directTransport,
+        push: async (input) => ({
+          ...(await syncPush(input)),
+          requestId: '20261125-101530-k7q2m',
+        }),
+      }
+
+      await syncOutbox(repo, withId)
+
+      const run = (await db.syncLog.toArray()).find((entry) => entry.event === 'PUSH_RUN')
+      expect(run?.detail).toMatchObject({ requestId: '20261125-101530-k7q2m' })
+    })
+
+    it('tidak menambah requestId bila server tidak mengirimnya (server lama)', async () => {
+      await finalizedSession('INV-R2')
+
+      await syncOutbox(repo, directTransport)
+
+      const run = (await db.syncLog.toArray()).find((entry) => entry.event === 'PUSH_RUN')
+      expect(run?.detail).toBeDefined()
+      expect(run?.detail).not.toHaveProperty('requestId')
+    })
+
     it('kegagalan lokal pada satu sesi tidak membalik sesi lain yang sudah tersinkron', async () => {
       const first = await finalizedSession('INV-L2A')
       const second = await finalizedSession('INV-L2B')

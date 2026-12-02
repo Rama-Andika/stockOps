@@ -458,6 +458,16 @@ Setiap kebutuhan fungsional diberi ID `FR-<fitur>.<nomor>` dan ditulis dalam ben
 - Log dibatasi **2000 entri terbaru** agar tidak memenuhi penyimpanan device, bertahan setelah logout, dan dapat dihapus manual dengan konfirmasi.
 - Isi log tidak memuat barcode barang.
 
+#### FR-8.4 — Log server
+**Cerita pengguna:** Sebagai tim IT, saya ingin log server yang bisa dicari dan dicocokkan dengan log di device, sehingga saya bisa menelusuri kegagalan sinkronisasi dari kedua sisi tanpa menebak.
+
+**Kriteria penerimaan:**
+- Server menulis log berformat JSON, satu baris per kejadian, ke standard output; bila `LOG_TO_FILE=1`, juga ke berkas harian `app.<tanggal>.<n>.log` yang dihapus otomatis setelah `LOG_RETENTION_DAYS` hari (bawaan 30).
+- Setiap request ke server diberi id yang tercantum di setiap baris log request itu dan di header `X-Request-Id`. Jawaban sinkronisasi membawanya sebagai `requestId`, dan device menyimpannya di log diagnostik sehingga ikut tampil di ekspor CSV. Device dan server yang versinya berbeda tetap bekerja tanpa id itu.
+- Kegagalan server yang sampai ke operator memuat rujukan `(Kode: KATEGORI#id)`. Teks error asli, nilai parameter SQL, nomor invoice dan DO, serta barcode tidak pernah masuk ke log server atau ke operator.
+- Error JavaScript yang tak tertangani di device dikirim ke log server (hanya saat online, hanya dari device yang kredensialnya masih sah, paling banyak 10 laporan per muat halaman).
+- Kegagalan menulis berkas log tidak menghentikan server: log tetap keluar di standard output.
+
 ---
 
 ## 10. Aturan Bisnis (Business Rules)
@@ -730,6 +740,7 @@ Produk dianggap selesai bila semua terpenuhi:
 | 1.1 | 26 September 2026 | Menambahkan FR-1.6 & BR-19: pencabutan kredensial otomatis saat `login_id`/`password` berubah di `sysuser` (deteksi sisi server via fingerprint, berlaku untuk semua user ter-cache, pada sinkronisasi berikutnya). |
 | 1.2 | 26 September 2026 | Menetralkan sebutan perangkat target (dari model spesifik menjadi "perangkat PDT") dan menghapus referensi alat scanner vendor-specific, agar aplikasi tidak terikat pada satu model perangkat. |
 | 1.3 | 7 Oktober 2026 | Menambahkan FR-8.3: layar diagnostik + ekspor CSV lokal, dengan ring buffer 2000 entri. Cakupan log dibatasi pada kejadian jaringan dan teknis; jejak kredensial dan aksi operator sengaja tidak dicatat, dan barcode tidak pernah masuk ke log. |
+| 1.4 | 25 November 2026 | Menambahkan FR-8.4: log server terstruktur dengan request id yang tercatat juga di device, rujukan kode pada error server, laporan error browser ke log server, dan penerapan lewat Docker. |
 
 
 ---
@@ -749,7 +760,7 @@ Konvensinya ada di `CLAUDE.md`, bagian "What this is".
 | FR-5.x — Sinkronisasi (FIFO, idempotensi, penomoran, kegagalan, transaksi) | `src/features/sync/engine.ts` (`syncOutbox`), `src/server/services/sync-service.ts`, `src/core/receiving/memo.ts`, `src/core/identity/doc-number.ts`, `src/core/identity/ids.ts` |
 | FR-6.x — Over-receive: hitung, tandai, tampilkan, worklist admin | `src/core/receiving/over-receive.ts`, `src/core/receiving/memo.ts`, `src/server/services/sync-service.ts` (`overReceiveWorklist`), `src/features/receiving/over-receive/over-receive-worklist.tsx` |
 | FR-7.x — Indikator koneksi, antrian, status sesi | `src/features/sync/sync-status.tsx`, `src/features/receiving/session/session-status-row.tsx`, `src/features/sync/engine.ts` (`countPendingSessions`), `src/core/contracts/constants.ts` (`SESSION_STATUS`) |
-| FR-8.x — Pemeliharaan: unduh ulang, kapasitas penyimpanan, diagnostik & ekspor log | `src/features/settings/settings-screen.tsx`, `src/features/diagnostics/diagnostics-screen.tsx`, `src/data/local-repo.ts` (`deleteSyncedSessions`, `logEvent`, `pruneSyncLog`), `src/features/diagnostics/` (`events`, `trail`, `error-trap`, `read`, `csv`, `download`) |
+| FR-8.x — Pemeliharaan: unduh ulang, kapasitas penyimpanan, diagnostik & ekspor log | `src/features/settings/settings-screen.tsx`, `src/features/diagnostics/diagnostics-screen.tsx`, `src/data/local-repo.ts` (`deleteSyncedSessions`, `logEvent`, `pruneSyncLog`), `src/features/diagnostics/` (`events`, `trail`, `error-trap`, `read`, `csv`, `download`), `src/server/logging/` (log server), `scripts/lib/request-id.mjs` (id request) |
 | NF-1, NF-9 — Offline penuh & pulih setelah aplikasi ditutup | `public/sw.js`, `src/data/local-db.ts`, `src/data/local-repo.ts` (sesi tersimpan sejak scan pertama) |
 | NF-4 — Performa dengan ±50 rb master barang | `src/core/contracts/constants.ts` (`DEFAULT_PULL_CHUNK_SIZE`), `src/features/sync/engine.ts` (chunking + progress), indeks Dexie di `src/data/local-db.ts` |
 | NF-5 — Keamanan kredensial di device | `src/features/auth/offline-auth.ts` (PBKDF2 + salt), `src/server/crypto/credentials.ts` (HMAC fingerprint), `src/platform/secure-context.ts` |

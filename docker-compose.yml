@@ -1,0 +1,62 @@
+# StockOps in Docker: one deployment (one tenant, one environment).
+#
+# Run it from INSIDE the release folder, with the env file two folders above it:
+#   APP_UID=$(id -u) APP_GID=$(id -g) docker compose -p <project> --env-file ../../stockops.env up -d --force-recreate
+# Keep <project> the same for every release of one deployment (for example stockops-staging-5005),
+# so a new release replaces the running container instead of starting a second one.
+# Running, upgrading and rolling back are described in docs/invariants/docker-deploy.md.
+
+services:
+  app:
+    image: node:22-slim
+    working_dir: /app
+    command: ["node", "scripts/serve.mjs"]
+    # Runs as the user who starts it, so files written into the release folder stay theirs.
+    user: "${APP_UID:?APP_UID is not set}:${APP_GID:?APP_GID is not set}"
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:?PORT is not set in stockops.env}:${PORT}"
+    env_file:
+      - ../../stockops.env
+    environment:
+      # Always production, staging included: it turns on the secret checks in src/server/env.ts.
+      # `environment` wins over `env_file`, so a NODE_ENV in stockops.env cannot undo this.
+      NODE_ENV: production
+      # staging or production. Only the name in the start-up banner and the .env.<mode> lookup.
+      APP_ENV: "${APP_ENV:?APP_ENV is not set in stockops.env}"
+      # Where the daily log files go when LOG_TO_FILE=1 is set in stockops.env (see the volume below).
+      LOG_DIR: /logs
+    volumes:
+      - .:/app
+      # The log folder lives next to stockops.env, outside every release, so logs outlive a release.
+      # It is NOT inside /app: a mount point inside a bind mount makes Docker create an empty,
+      # root-owned folder in the release folder. create_host_path: false makes "up" fail with a
+      # clear message when the folder was not made first (mkdir <deploy folder>/logs).
+      - type: bind
+        source: ../../logs
+        target: /logs
+        bind:
+          create_host_path: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Installs the production dependencies with the same image that runs the app.
+  # Run it with: docker compose ... run --rm install
+  install:
+    image: node:22-slim
+    profiles: ["tools"]
+    working_dir: /app
+    command: ["npm", "ci", "--omit=dev"]
+    user: "${APP_UID:?APP_UID is not set}:${APP_GID:?APP_GID is not set}"
+    environment:
+      # A user id without a home folder has nowhere to put npm's cache.
+      HOME: /tmp
+      npm_config_cache: /tmp/.npm
+    volumes:
+      - .:/app
