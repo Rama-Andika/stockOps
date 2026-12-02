@@ -64,6 +64,14 @@ export const SYNC_MAX_CONCURRENT_SESSIONS = 3
 
 const sessionLimiter = createLimiter(SYNC_MAX_CONCURRENT_SESSIONS)
 
+/**
+ * Lines of a receiving document written with one INSERT statement. A session may hold up to 5000
+ * lines (MAX_SESSION_LINES), and one INSERT per line is one trip to the database per line while
+ * the document-number lock is held. 500 rows per statement is far below the server's
+ * max_allowed_packet (a row is a few hundred bytes) and still cuts the trips by a factor of 500.
+ */
+const RECEIVE_ITEM_INSERT_CHUNK = 500
+
 type Row = Record<string, unknown>
 
 function str(value: unknown): string {
@@ -610,6 +618,7 @@ async function writeReceiveDocument(
       const vendorItemRows = await resolveServerConv(tx, vendorId, itemIds)
 
       const resultLines: SyncSessionResult['lines'] = []
+      const itemRows: Array<typeof posReceiveItem.$inferInsert> = []
       for (let index = 0; index < evaluation.lines.length; index += 1) {
         const line = evaluation.lines[index]!
         const input = session.items[index]!
@@ -629,7 +638,7 @@ async function writeReceiveDocument(
             })
           : null
 
-        await tx.insert(posReceiveItem).values({
+        itemRows.push({
           receiveItemId: ctx.itemIdGen.next(),
           itemMasterId: BigInt(input.itemMasterId),
           qty: String(line.sessionQty),
@@ -669,6 +678,14 @@ async function writeReceiveDocument(
         })
 
         resultLines.push(lineResult(input.clientLineId, line, memo))
+      }
+
+      // The ids were handed out in the order of the lines, and a replay pairs stored rows with the
+      // lines of the payload by that order, so the chunks must keep it.
+      for (let from = 0; from < itemRows.length; from += RECEIVE_ITEM_INSERT_CHUNK) {
+        await tx
+          .insert(posReceiveItem)
+          .values(itemRows.slice(from, from + RECEIVE_ITEM_INSERT_CHUNK))
       }
 
       const overCount = resultLines.filter((line) => line.overReceive).length
