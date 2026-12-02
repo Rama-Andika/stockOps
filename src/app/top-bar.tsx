@@ -15,7 +15,7 @@ export function TopBar() {
   return (
     <header className="border-b border-line bg-chrome/95 backdrop-blur">
       <div className="flex items-center justify-between gap-2 px-3 py-2">
-        <div className="flex items-center  gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="text-lg font-black tracking-tight text-brand-bright">StockOps</span>
           <span
             className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold ${
@@ -29,10 +29,12 @@ export function TopBar() {
             {online ? 'Online' : 'Offline'}
           </span>
         </div>
-        {user ? (
-          <span className="hidden text-sm text-fg-muted sm:inline">{user.fullName}</span>
-        ) : null}
-        <ThemeToggle />
+        <div className="flex min-w-0 items-center gap-2">
+          {user ? (
+            <span className="hidden truncate text-sm text-fg-muted sm:inline">{user.fullName}</span>
+          ) : null}
+          <ThemeToggle />
+        </div>
       </div>
       {quiet ? <UpdateBanner /> : null}
       <SyncStatus />
