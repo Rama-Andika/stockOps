@@ -74,6 +74,11 @@ export const createAuthSlice: StateCreator<AppState, [], [], AuthState> = (set, 
         expiresAt: expiryFrom(now, result.sessionTtlDays),
       }
       await localRepo.saveCredential(credential)
+      // Only when the server sent the list: an older server omits it, and the device then keeps
+      // whatever list it already had for this user.
+      if (result.locationIds) {
+        await localRepo.setUserLocations(result.user.userId, result.locationIds)
+      }
       await localRepo.setMeta('userId', result.user.userId)
       persistUser({
         userId: result.user.userId,
@@ -93,7 +98,9 @@ export const createAuthSlice: StateCreator<AppState, [], [], AuthState> = (set, 
           : { ok: true, message: `Login berhasil, tetapi unduh data gagal: ${pull.message}` }
       }
 
-      const po = await get().refreshPurchases()
+      // `skipIfFresh`: the automatic sync that this login triggers may already have downloaded the
+      // list (it raises the stale flag for a user whose locations the device just learned).
+      const po = await get().refreshPurchases({ skipIfFresh: true })
       return po.ok
         ? { ok: true, message: 'Login berhasil. Daftar PO diperbarui.' }
         : { ok: true, message: `Login berhasil, tetapi pembaruan PO gagal: ${po.message}` }

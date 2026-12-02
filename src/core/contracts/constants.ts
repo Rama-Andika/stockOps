@@ -105,6 +105,22 @@ export const DEFAULT_PULL_CHUNK_SIZE = 500
  */
 export const PURCHASES_STALE_META_KEY = 'purchasesStale'
 
+/** Local `meta` key: ISO time of the last PO list swap (full download or PO refresh). */
+export const PURCHASES_PULLED_AT_META_KEY = 'purchasesPulledAt'
+
+/**
+ * How recent a PO list swap must be for a login not to download the list again. A login and the
+ * automatic sync it triggers both want a current list; whichever runs second finds it fresh.
+ */
+export const PURCHASES_FRESH_MS = 60_000
+
+/**
+ * Prefix of the local `meta` keys that record "this device has learned the locations of this
+ * user" (`<prefix><userId>`). A user with no location rows is ambiguous without it: it can mean
+ * the server gave them none, or that the device has not asked yet (an app update, a first run).
+ */
+export const USER_LOCATIONS_KNOWN_META_PREFIX = 'userLocationsKnown:'
+
 /** Max sessions per push request (validated by the server, enforced by the client outbox). */
 export const MAX_PUSH_SESSIONS = 200
 
@@ -143,3 +159,26 @@ export const DEVICE_ID_STORAGE_KEY = 'stockops.deviceId'
 
 /** Safe upper bound for ID node to fit in a bigint(20) column. */
 export const MAX_BIGINT = 9223372036854775807n
+
+/**
+ * The server's answer for a session whose owner may not receive at the PO's location.
+ *
+ * Deliberately NOT in PERMANENT_REJECT_CODES: access is granted and taken back in the ERP, so the
+ * session must keep its scanned lines, stay in the queue as FAILED and go through by itself once
+ * the access is back. Adding it to that list would make it rejected for good.
+ */
+export const LOCATION_FORBIDDEN_CODE = 'LOCATION_FORBIDDEN'
+
+/**
+ * Local `meta` key: the locations the last successful PO download covered, as a JSON array. A sync
+ * compares it with the locations of the users cached now; any difference means the PO list on the
+ * device no longer matches and must be refreshed.
+ */
+export const PURCHASE_COVERAGE_META_KEY = 'pullCoverage'
+
+/**
+ * How long an automatic sync leaves a session alone after the server refused it for location
+ * access. A manual send ignores the pause. Without it, a queue full of refused sessions would be
+ * retried on every automatic sync.
+ */
+export const ACCESS_RETRY_BACKOFF_MS = 15 * 60_000

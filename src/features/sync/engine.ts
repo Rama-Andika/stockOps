@@ -6,6 +6,7 @@ import {
   DEFAULT_PULL_CHUNK_SIZE,
   MAX_PUSH_SESSIONS,
   PERMANENT_REJECT_CODES,
+  PURCHASES_PULLED_AT_META_KEY,
   PURCHASES_STALE_META_KEY,
   SESSION_STATUS,
 } from '~/core/contracts/constants'
@@ -25,6 +26,9 @@ import type {
 
 /** Maximum timeout for a single sync request before considered failed. */
 const SYNC_TIMEOUT_MS = 30_000
+
+/** Maximum wait for the location access check that opens every sync (a small request). */
+const ACCESS_REFRESH_TIMEOUT_MS = 10_000
 
 /** Maximum wait for ONE pull chunk (a chunk holds at most `limit` rows, 500 by default). */
 const PULL_TIMEOUT_MS = 60_000
@@ -91,6 +95,7 @@ async function credentialPayload(repo: LocalRepository): Promise<CredentialFinge
 }
 
 export const PULL_KIND_ORDER: PullKind[] = [
+  'locations',
   'units',
   'vendors',
   'items',
@@ -194,8 +199,11 @@ export async function pullAllData(
       vendors: collected.vendors as never,
       vendorItems: collected.vendorItems as never,
     })
+    await repo.replaceLocations(collected.locations as never)
 
     await repo.setMeta(PURCHASES_STALE_META_KEY, '0')
+    await repo.recordPullCoverage()
+    await repo.setMeta(PURCHASES_PULLED_AT_META_KEY, new Date().toISOString())
     await repo.setMeta('lastPullAt', new Date().toISOString())
   } catch (error) {
     // Logged here and rethrown unchanged: the caller still decides what the operator is told, but
@@ -260,8 +268,27 @@ export async function refreshPurchases(
     timeoutMs,
     options.onProgress,
   )
+  // Location names almost never change, so they are downloaded again only when the device has none
+  // or when the users' locations differ from what the last download covered (a new location has
+  // no name yet). Asked BEFORE the coverage is recorded below, which makes it current. A renamed
+  // location reaches the device with the next full download.
+  const needLocations =
+    (await repo.db.locations.count()) === 0 || !(await repo.isPullCoverageCurrent())
+  const locations = needLocations
+    ? await fetchAllChunks(
+        transport,
+        'locations',
+        chunkSize,
+        credentials,
+        timeoutMs,
+        options.onProgress,
+      )
+    : null
   await repo.replacePurchases(purchases.rows as never, purchaseItems.rows as never)
+  if (locations) await repo.replaceLocations(locations.rows as never)
   await repo.setMeta(PURCHASES_STALE_META_KEY, '0')
+  await repo.recordPullCoverage()
+  await repo.setMeta(PURCHASES_PULLED_AT_META_KEY, new Date().toISOString())
 
   const after = await repo.listPurchases()
   const afterIds = new Set(after.map((purchase) => purchase.purchaseId))
@@ -283,6 +310,40 @@ export async function refreshPurchases(
     removedCount: removed.length,
     removedNumbers: removed.map((purchase) => purchase.number ?? purchase.purchaseId),
   }
+}
+
+/**
+ * Asks the server which locations each cached user may work in and stores the answer, then says
+ * whether the PO list on the device still matches. `changed` is true when the locations of the
+ * cached users differ from what the last PO download covered, which means the PO list must be
+ * refreshed (new locations have no POs yet, and removed ones still show POs the user may no
+ * longer see).
+ *
+ * A server that does not send `access` (older than this field) changes nothing: the device keeps
+ * the lists it has. The caller must treat a throw as "could not refresh" and carry on with the
+ * rest of the sync.
+ *
+ * Its wait is short on purpose (`ACCESS_REFRESH_TIMEOUT_MS`). It runs first in a sync, in the same
+ * queue as the push and the PO download, so on a connection that looks online but carries
+ * nothing every second it waits is a second the whole sync waits.
+ */
+export async function refreshAccess(
+  repo: LocalRepository,
+  transport: SyncTransport = serverTransport,
+  options: { timeoutMs?: number } = {},
+): Promise<{ changed: boolean }> {
+  const credentials = await credentialPayload(repo)
+  if (credentials.length === 0) return { changed: false }
+  const result = await withTimeout(
+    transport.checkCredentials({ credentials }),
+    options.timeoutMs ?? ACCESS_REFRESH_TIMEOUT_MS,
+    'Pemeriksaan akses lokasi melebihi batas waktu (timeout).',
+  )
+  if (!result.access) return { changed: false }
+  for (const entry of result.access) {
+    await repo.setUserLocations(entry.userId, entry.locationIds)
+  }
+  return { changed: !(await repo.isPullCoverageCurrent()) }
 }
 
 /**
@@ -342,7 +403,7 @@ export interface SyncOutcome {
 export async function syncOutbox(
   repo: LocalRepository,
   transport: SyncTransport = serverTransport,
-  options: { deviceId?: string } = {},
+  options: { deviceId?: string; respectAccessBackoff?: boolean } = {},
 ): Promise<SyncOutcome> {
   // A session left in SYNCING (e.g. the app died mid-push) is in neither the outbox nor the pending
   // count, so it would wait for the next app start. Sync runs never overlap (one queue per store),
@@ -354,7 +415,9 @@ export async function syncOutbox(
   }
 
   // FIFO batch within the server limit; the remaining sessions go with the next sync.
-  const pending = (await repo.outboxSessions()).slice(0, MAX_PUSH_SESSIONS)
+  const pending = (
+    await repo.outboxSessions({ respectAccessBackoff: options.respectAccessBackoff })
+  ).slice(0, MAX_PUSH_SESSIONS)
   const emptyOutcome: SyncOutcome = {
     attempted: 0,
     synced: 0,

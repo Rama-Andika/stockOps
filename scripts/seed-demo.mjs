@@ -23,6 +23,7 @@ const DEMO = {
   purchaseId: '990001',
   purchaseItemIds: ['990101', '990102'],
   userId: '9900001',
+  segmentUserId: '990301',
   purchaseNumber: 'PDTDEMO01',
   locationId: '6660031',
   units: {
@@ -44,6 +45,7 @@ const config = {
 }
 
 async function clean(connection) {
+  await connection.query('DELETE FROM segment_user WHERE segment_user_id = ?', [DEMO.segmentUserId])
   await connection.query(
     'DELETE FROM pos_receive_item WHERE purchase_item_id IN (?, ?)',
     DEMO.purchaseItemIds,
@@ -98,6 +100,29 @@ async function seed(connection) {
     [DEMO.userId, DEMO.loginId, DEMO.password],
   )
 
+  // The demo user needs access to the demo PO's location, or the app shows an empty PO list.
+  const [details] = await connection.query(
+    `SELECT sd.segment_detail_id
+       FROM segment_detail sd
+       JOIN segment s ON s.segment_id = sd.segment_id
+      WHERE s.name = 'Lokasi' AND s.\`count\` = 1 AND sd.location_id = ?
+      LIMIT 1`,
+    [DEMO.locationId],
+  )
+  const detailId = details[0]?.segment_detail_id
+  if (detailId === undefined) {
+    throw new Error(
+      `Lokasi ${DEMO.locationId} tidak ada di segment_detail (segmen Lokasi) pada database ${config.database}. ` +
+        'Sesuaikan DEMO.locationId dengan lokasi yang ada, atau isi data segmen di database ini.',
+    )
+  }
+  await connection.query(
+    `INSERT INTO segment_user (segment_user_id, user_id, segment_detail_id, location_id)
+     VALUES (?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE segment_detail_id = VALUES(segment_detail_id), location_id = VALUES(location_id)`,
+    [DEMO.segmentUserId, DEMO.userId, String(detailId), DEMO.locationId],
+  )
+
   await connection.query(
     `INSERT INTO pos_vendor_item (vendor_item_id, vendor_id, item_master_id, uom_purchase, conv_qty, company_id)
      VALUES (?, ?, ?, ?, 12, 0), (?, ?, ?, ?, 6, 0)
@@ -148,7 +173,11 @@ async function seed(connection) {
   )
 }
 
-const connection = await mysql.createConnection(config)
+const connection = await mysql.createConnection({
+  ...config,
+  supportBigNumbers: true,
+  bigNumberStrings: true,
+})
 try {
   if (process.argv.includes('--clean')) {
     await clean(connection)
@@ -163,6 +192,7 @@ try {
     )
     console.log(`  Barang 2     : ${items[1].name} — barcode ${items[1].barcode} (1 PACK = 6 PCS)`)
     console.log(`  Login PDT   : ${DEMO.loginId} / ${DEMO.password}`)
+    console.log(`  Akses lokasi: user ${DEMO.userId} ke lokasi ${DEMO.locationId}`)
   }
 } catch (error) {
   console.error('[seed-demo] gagal:', error.message ?? error)

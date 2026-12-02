@@ -4,7 +4,7 @@ import { localRepo } from '~/data/local-repo'
 import { createAppStore } from '~/app/store/app-store'
 import * as engine from '~/features/sync/engine'
 import type { SyncOutcome } from '~/features/sync/engine'
-import { PURCHASES_STALE_META_KEY } from '~/core/contracts/constants'
+import { PURCHASES_PULLED_AT_META_KEY, PURCHASES_STALE_META_KEY } from '~/core/contracts/constants'
 
 vi.mock('~/features/sync/transport', () => ({
   serverTransport: { login: vi.fn(), checkCredentials: vi.fn(), pull: vi.fn(), push: vi.fn() },
@@ -12,11 +12,13 @@ vi.mock('~/features/sync/transport', () => ({
 vi.mock('~/features/sync/engine', () => ({
   countPendingSessions: vi.fn(async () => 0),
   pullAllData: vi.fn(),
+  refreshAccess: vi.fn(async () => ({ changed: false })),
   refreshPurchases: vi.fn(),
   syncOutbox: vi.fn(),
 }))
 
 const syncOutbox = vi.mocked(engine.syncOutbox)
+const refreshAccess = vi.mocked(engine.refreshAccess)
 const refreshPurchases = vi.mocked(engine.refreshPurchases)
 
 const EMPTY_OUTCOME: SyncOutcome = {
@@ -54,6 +56,7 @@ beforeEach(async () => {
   vi.stubGlobal('navigator', { onLine: true })
   await localRepo.setMeta(PURCHASES_STALE_META_KEY, '0')
   syncOutbox.mockResolvedValue(EMPTY_OUTCOME)
+  refreshAccess.mockResolvedValue({ changed: false })
   refreshPurchases.mockResolvedValue({
     purchases: 2,
     purchaseItems: 4,
@@ -157,5 +160,102 @@ describe('refresh PO setelah sync (replay)', () => {
     await createAppStore().getState().sync()
 
     expect(refreshPurchases).not.toHaveBeenCalled()
+  })
+
+  it('refreshAccess dengan changed=true memicu refreshPurchases walau tidak ada sesi yang dikirim', async () => {
+    refreshAccess.mockResolvedValueOnce({ changed: true })
+    syncOutbox.mockResolvedValue(EMPTY_OUTCOME)
+
+    await createAppStore().getState().sync()
+
+    expect(refreshPurchases).toHaveBeenCalledTimes(1)
+    expect(await localRepo.getMeta(PURCHASES_STALE_META_KEY)).toBe('0')
+  })
+
+  it('refreshAccess yang melempar tetap menjalankan syncOutbox tanpa menggagalkan sync', async () => {
+    refreshAccess.mockRejectedValueOnce(new Error('Gagal cek akses'))
+    syncOutbox.mockResolvedValue(EMPTY_OUTCOME)
+
+    const result = await createAppStore().getState().sync()
+
+    expect(result.ok).toBe(true)
+    expect(syncOutbox).toHaveBeenCalledTimes(1)
+    const logs = await localRepo.db.syncLog.toArray()
+    expect(logs.some((entry) => entry.event === 'ACCESS_REFRESH_FAILED')).toBe(true)
+  })
+
+  it('refreshAccess dengan changed=false dan stale 0 tidak memanggil refreshPurchases', async () => {
+    refreshAccess.mockResolvedValueOnce({ changed: false })
+    await localRepo.setMeta(PURCHASES_STALE_META_KEY, '0')
+    syncOutbox.mockResolvedValue(EMPTY_OUTCOME)
+
+    await createAppStore().getState().sync()
+
+    expect(refreshPurchases).not.toHaveBeenCalled()
+  })
+})
+
+describe('sync({ auto }) dan jeda coba ulang sesi tertolak akses', () => {
+  it('auto-sync meminta syncOutbox melewati sesi yang masih dalam jeda', async () => {
+    await createAppStore().getState().sync({ auto: true })
+
+    expect(syncOutbox).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ respectAccessBackoff: true }),
+    )
+  })
+
+  it('sync manual tidak memakai jeda, jadi semua sesi dicoba', async () => {
+    await createAppStore().getState().sync()
+
+    expect(syncOutbox).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ respectAccessBackoff: false }),
+    )
+  })
+})
+
+describe('refreshPurchases({ skipIfFresh }) setelah login', () => {
+  /** A PO list that was swapped just now and still matches the cached users' locations. */
+  async function markListFresh(pulledAt: Date) {
+    await localRepo.recordPullCoverage()
+    await localRepo.setMeta(PURCHASES_STALE_META_KEY, '0')
+    await localRepo.setMeta(PURCHASES_PULLED_AT_META_KEY, pulledAt.toISOString())
+  }
+
+  it('dilewati bila daftar PO baru saja ditarik (mis. oleh sync yang dipicu login)', async () => {
+    await markListFresh(new Date())
+
+    const result = await createAppStore().getState().refreshPurchases({ skipIfFresh: true })
+
+    expect(refreshPurchases).not.toHaveBeenCalled()
+    expect(result).toEqual({ ok: true, message: 'Daftar PO sudah diperbarui.' })
+  })
+
+  it('tetap mengunduh bila daftar sudah lama', async () => {
+    await markListFresh(new Date(Date.now() - 10 * 60_000))
+
+    await createAppStore().getState().refreshPurchases({ skipIfFresh: true })
+
+    expect(refreshPurchases).toHaveBeenCalledTimes(1)
+  })
+
+  it('tetap mengunduh bila penanda stale menyala walau baru ditarik', async () => {
+    await markListFresh(new Date())
+    await localRepo.setMeta(PURCHASES_STALE_META_KEY, '1')
+
+    await createAppStore().getState().refreshPurchases({ skipIfFresh: true })
+
+    expect(refreshPurchases).toHaveBeenCalledTimes(1)
+  })
+
+  it('tombol manual (tanpa opsi) selalu mengunduh walau daftar masih segar', async () => {
+    await markListFresh(new Date())
+
+    await createAppStore().getState().refreshPurchases()
+
+    expect(refreshPurchases).toHaveBeenCalledTimes(1)
   })
 })

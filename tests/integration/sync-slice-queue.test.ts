@@ -12,6 +12,7 @@ vi.mock('~/features/sync/transport', () => ({
 vi.mock('~/features/sync/engine', () => ({
   countPendingSessions: vi.fn(async () => 0),
   pullAllData: vi.fn(),
+  refreshAccess: vi.fn(async () => ({ changed: false })),
   refreshPurchases: vi.fn(),
   syncOutbox: vi.fn(),
 }))

@@ -1,14 +1,34 @@
-import { sql } from 'drizzle-orm'
+import { and, eq, gt, sql } from 'drizzle-orm'
 import { getDb, type Database } from '~/server/db/client'
 import { memoize } from '~/server/db/cache'
 import { rowsOf, str } from '~/server/db/rows'
+import { segment, segmentDetail } from '~/server/db/schema'
+import { onlyLocationSegment, getLocationIdsByUser } from '~/server/services/location-access'
+import {
+  UNAUTHORIZED_MESSAGE,
+  assertAuthorizedDevice,
+  findAuthorizedUserIds,
+} from '~/server/services/auth-service'
+import { normalizeLocationIds } from '~/core/access/location-ids'
 import { PULLABLE_PURCHASE_STATUS } from '~/core/contracts/constants'
-import type { PullCell, PullKind, PullResult } from '~/core/contracts/schemas'
+import type { PullCell, PullInput, PullKind, PullResult } from '~/core/contracts/schemas'
 
 const RECEIVED_AGGREGATE_CACHE_KEY = 'receivedAggregate'
 const RECEIVED_AGGREGATE_TTL_MS = 10_000
 
 type Row = Record<string, unknown>
+
+/** What one pull may send. */
+export interface PullScope {
+  /** Locations whose POs may be sent. Empty means: send no PO at all, never "send everything". */
+  locationIds: readonly string[]
+}
+
+/** `p.location_id IN (...)` for the PO queries. Callers return early when the list is empty. */
+function inLocations(scope: PullScope) {
+  const ids = scope.locationIds.map((id) => sql`${BigInt(id)}`)
+  return sql`p.location_id IN (${sql.join(ids, sql`, `)})`
+}
 
 function nullableStr(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value)
@@ -68,7 +88,13 @@ interface Chunk {
   total: number
 }
 
-async function loadPurchases(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadPurchases(
+  db: Database,
+  offset: number,
+  limit: number,
+  scope: PullScope,
+): Promise<Chunk> {
+  if (scope.locationIds.length === 0) return { rows: [], total: 0 }
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT p.purchase_id, p.number, p.status, p.vendor_id,
@@ -76,26 +102,36 @@ async function loadPurchases(db: Database, offset: number, limit: number): Promi
              p.location_id, p.user_id, p.company_id, p.purch_date, p.total_amount
       FROM pos_purchase p
       LEFT JOIN vendor v ON v.vendor_id = p.vendor_id
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS}
+      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
       ORDER BY p.purchase_id
       LIMIT ${limit} OFFSET ${offset}
     `),
   )
   const total = await count(
     db,
-    sql`SELECT COUNT(*) AS total FROM pos_purchase WHERE status = ${PULLABLE_PURCHASE_STATUS}`,
+    sql`
+      SELECT COUNT(*) AS total
+      FROM pos_purchase p
+      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
+    `,
   )
   return { rows, total }
 }
 
-async function loadPurchaseItems(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadPurchaseItems(
+  db: Database,
+  offset: number,
+  limit: number,
+  scope: PullScope,
+): Promise<Chunk> {
+  if (scope.locationIds.length === 0) return { rows: [], total: 0 }
   const received = await getReceivedAggregate(db)
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT pi.purchase_item_id, pi.purchase_id, pi.item_master_id, pi.qty, pi.uom_id
       FROM pos_purchase_item pi
       JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS}
+      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
       ORDER BY pi.purchase_item_id
       LIMIT ${limit} OFFSET ${offset}
     `),
@@ -106,7 +142,7 @@ async function loadPurchaseItems(db: Database, offset: number, limit: number): P
       SELECT COUNT(*) AS total
       FROM pos_purchase_item pi
       JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS}
+      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
     `,
   )
   // receivedQty is retrieved from aggregate cache (not per row) to keep it fast.
@@ -170,6 +206,24 @@ async function loadVendorItems(db: Database, offset: number, limit: number): Pro
   return { rows, total }
 }
 
+async function loadLocations(db: Database, offset: number, limit: number): Promise<Chunk> {
+  const rows = await db
+    .select({ locationId: segmentDetail.locationId, name: sql<string>`MIN(${segmentDetail.name})` })
+    .from(segmentDetail)
+    .innerJoin(segment, eq(segment.segmentId, segmentDetail.segmentId))
+    .where(and(onlyLocationSegment(), gt(segmentDetail.locationId, 0n)))
+    .groupBy(segmentDetail.locationId)
+    .orderBy(segmentDetail.locationId)
+    .limit(limit)
+    .offset(offset)
+  const totals = await db
+    .select({ total: sql<number>`COUNT(DISTINCT ${segmentDetail.locationId})` })
+    .from(segmentDetail)
+    .innerJoin(segment, eq(segment.segmentId, segmentDetail.segmentId))
+    .where(and(onlyLocationSegment(), gt(segmentDetail.locationId, 0n)))
+  return { rows: rows as unknown as Row[], total: Number(totals[0]?.total ?? 0) }
+}
+
 function mapRow(kind: PullKind, row: Row): Record<string, PullCell> {
   switch (kind) {
     case 'purchases':
@@ -222,18 +276,24 @@ function mapRow(kind: PullKind, row: Row): Record<string, PullCell> {
         uomPurchase: str(row.uom_purchase),
         convQty: str(row.conv_qty ?? '0'),
       }
+    case 'locations':
+      return { locationId: str(row.locationId), name: str(row.name) }
     default:
       return row as Record<string, PullCell>
   }
 }
 
-const LOADERS: Record<PullKind, (db: Database, offset: number, limit: number) => Promise<Chunk>> = {
+const LOADERS: Record<
+  PullKind,
+  (db: Database, offset: number, limit: number, scope: PullScope) => Promise<Chunk>
+> = {
   purchases: loadPurchases,
   purchaseItems: loadPurchaseItems,
   items: loadItems,
   units: loadUnits,
   vendors: loadVendors,
   vendorItems: loadVendorItems,
+  locations: loadLocations,
 }
 
 /**
@@ -241,18 +301,19 @@ const LOADERS: Record<PullKind, (db: Database, offset: number, limit: number) =>
  * first pull covers around 50k master items, far more than one response can carry over a
  * warehouse connection.
  *
- * Only CHECKED POs are sent, and with no filter by warehouse location — a device therefore
- * holds POs it will never receive. That is a known gap, not a bug to patch here.
+ * Sent POs (and their items) are limited to `scope.locationIds` and status CHECKED; an empty
+ * scope sends no PO at all. Other kinds (master data) are not filtered by location.
  */
 export async function pullChunk(
   kind: PullKind,
   offset: number,
   limit: number,
+  scope: PullScope,
   db: Database = getDb(),
 ): Promise<PullResult> {
   const loader = LOADERS[kind]
   if (!loader) throw new Error(`Jenis pull tidak dikenal: ${kind}`)
-  const { rows, total } = await loader(db, offset, limit)
+  const { rows, total } = await loader(db, offset, limit, scope)
   const mapped = rows.map((row) => mapRow(kind, row))
   const nextOffset = offset + mapped.length
   return {
@@ -263,4 +324,38 @@ export async function pullChunk(
     rows: mapped,
     pulledAt: new Date().toISOString(),
   }
+}
+
+/** The kinds whose rows depend on the caller's locations. Every other kind is plain master data. */
+const SCOPED_KINDS: readonly PullKind[] = ['purchases', 'purchaseItems']
+
+/**
+ * The locations a pull may send: the union of what every STILL-VALID cached user of the device may
+ * work in. A pull is made per device, not per user, because one PDT is shared between operators
+ * and each of them must find their own POs offline; the device then narrows the list per signed-in
+ * user. Throws the "not authenticated" error when no cached credential is valid any more.
+ */
+export async function resolvePullScope(
+  credentials: PullInput['credentials'],
+  db: Database = getDb(),
+): Promise<PullScope> {
+  const userIds = await findAuthorizedUserIds(credentials, db)
+  if (userIds.length === 0) throw new Error(UNAUTHORIZED_MESSAGE)
+  const byUser = await getLocationIdsByUser(userIds, db)
+  return { locationIds: normalizeLocationIds([...byUser.values()].flat()) }
+}
+
+/**
+ * One chunk for one device: authenticates the device, works out the locations it may receive and
+ * pulls. Master data kinds only need the authentication, so they skip the location lookup, which
+ * would otherwise run for every one of the ~100 chunks of an item download.
+ */
+export async function pullForDevice(input: PullInput, db: Database = getDb()): Promise<PullResult> {
+  let scope: PullScope = { locationIds: [] }
+  if (SCOPED_KINDS.includes(input.kind)) {
+    scope = await resolvePullScope(input.credentials, db)
+  } else {
+    await assertAuthorizedDevice(input.credentials, db)
+  }
+  return pullChunk(input.kind, input.offset, input.limit, scope, db)
 }

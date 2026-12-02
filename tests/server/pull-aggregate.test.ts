@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { closeDb, getDb } from '~/server/db/client'
 import { invalidateCache } from '~/server/db/cache'
 import { getReceivedAggregate, pullChunk } from '~/server/services/pull-service'
-import { FIXTURE, seedAll } from './helpers'
+import { ALL_TEST_SCOPE, FIXTURE, seedAll } from './helpers'
 
 /** A receipt line written by the admin system: its id is in the admin range, not the PDT range. */
 async function insertReceiptLine(
@@ -91,7 +91,7 @@ describe('pull-service: the received aggregate', () => {
     await insertReceiptLine('1441151880758558721', FIXTURE.purchaseItem.PI1, FIXTURE.item.I1, 4)
     invalidateCache()
 
-    const result = await pullChunk('purchaseItems', 0, 100)
+    const result = await pullChunk('purchaseItems', 0, 100, ALL_TEST_SCOPE)
     const byId = new Map(result.rows.map((row) => [row.purchaseItemId, row.receivedQty]))
 
     expect(Number(byId.get(FIXTURE.purchaseItem.PI1))).toBe(4)

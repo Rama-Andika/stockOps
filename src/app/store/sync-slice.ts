@@ -5,10 +5,11 @@ import { serverTransport } from '~/features/sync/transport'
 import {
   countPendingSessions,
   pullAllData,
+  refreshAccess,
   refreshPurchases,
   syncOutbox,
 } from '~/features/sync/engine'
-import { PURCHASES_STALE_META_KEY } from '~/core/contracts/constants'
+import { PURCHASES_FRESH_MS, PURCHASES_STALE_META_KEY } from '~/core/contracts/constants'
 import { DIAG_EVENT } from '~/core/contracts/diag-events'
 import { CURRENT_USER_KEY, isBrowser } from '~/app/store/helpers'
 import type { ActionResult, AppState, CurrentUser, SyncState } from '~/app/store/types'
@@ -69,15 +70,35 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
     }
   }
 
-  const runSync = async (): Promise<ActionResult> => {
+  const runSync = async (auto: boolean): Promise<ActionResult> => {
     if (!navigator.onLine) {
       await get().refresh()
       return { ok: false, message: 'Sedang offline. Sinkronisasi dilewati.' }
     }
     set({ syncing: true })
     try {
+      // Which locations may this device's users work in? Before the push on purpose: the answer
+      // may raise the stale flag, which the refresh step below then acts on in this same run. A
+      // failure here must never stop the push: the server enforces access anyway.
+      try {
+        const access = await refreshAccess(localRepo, serverTransport)
+        if (access.changed) await setPurchasesStale(true)
+      } catch (error) {
+        try {
+          await localRepo.logEvent({
+            level: 'warn',
+            category: 'sync',
+            event: DIAG_EVENT.ACCESS_REFRESH_FAILED,
+            message: `Akses lokasi gagal disegarkan: ${error instanceof Error ? error.message : 'penyebab tidak diketahui'}`,
+          })
+        } catch {
+          // Bookkeeping must not turn a sync result into an error.
+        }
+      }
+
       const outcome = await syncOutbox(localRepo, serverTransport, {
         deviceId: (await localRepo.ensureDeviceId()) ?? undefined,
+        respectAccessBackoff: auto,
       })
 
       // Refresh the PO list from the server when:
@@ -213,23 +234,29 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
       return run
     },
 
-    sync: () => {
+    sync: (options) => {
       if (!isBrowser()) return Promise.resolve({ ok: false, message: 'Tidak tersedia.' })
-      return runExclusive(runSync)
+      return runExclusive(() => runSync(options?.auto === true))
     },
 
-    refreshPurchases: () => {
+    refreshPurchases: (options) => {
       if (!isBrowser()) return Promise.resolve({ ok: false, message: 'Tidak tersedia.' })
       if (!navigator.onLine) return Promise.resolve({ ok: false, message: 'Sedang offline.' })
       if (refreshInFlight) return refreshInFlight
+      const skipIfFresh = options?.skipIfFresh === true
       const run = runExclusive(async (): Promise<ActionResult> => {
         try {
+          // The check runs inside the queue, after whatever was ahead of it (typically the sync a
+          // login triggers) has finished, which is the moment "fresh" can be answered honestly.
+          if (skipIfFresh && (await localRepo.isPurchaseListFresh(PURCHASES_FRESH_MS))) {
+            return { ok: true, message: 'Daftar PO sudah diperbarui.' }
+          }
           const result = await refreshPurchases(localRepo, serverTransport)
           await get().refresh()
           if (result.removedCount > 0) {
             return {
               ok: true,
-              message: `${result.removedCount} PO ditutup (CLOSED) & dihapus dari daftar. ${result.purchases} PO aktif.`,
+              message: `${result.removedCount} PO dihapus dari daftar (ditutup atau di luar akses lokasimu). ${result.purchases} PO aktif.`,
             }
           }
           return {
@@ -253,10 +280,13 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
           }
           return { ok: false, message: reason }
         } finally {
-          refreshInFlight = null
+          // A call that may skip is never registered as in flight (see below), so it must not
+          // clear the marker of a real refresh that was registered after it.
+          if (!skipIfFresh) refreshInFlight = null
         }
       })
-      refreshInFlight = run
+      // Not registered when it may skip: a manual refresh joining it would be skipped too.
+      if (!skipIfFresh) refreshInFlight = run
       return run
     },
   }

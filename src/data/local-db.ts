@@ -62,6 +62,19 @@ export interface LocalVendorItem {
   updatedAt: string
 }
 
+/** One location of the Lokasi segment, for showing its name next to a PO. */
+export interface LocalLocation {
+  locationId: string
+  name: string
+  updatedAt: string
+}
+
+/** One location a user may work in, as the server last reported it. */
+export interface LocalUserLocation {
+  userId: string
+  locationId: string
+}
+
 /**
  * A cached credential, keyed per (device, user) because one PDT is shared between operators
  * and each of them must be able to log in offline on it.
@@ -113,6 +126,13 @@ export interface LocalSession {
   number: string | null
   lastError: string | null
   failureCode: string | null
+  /**
+   * When the server last refused this session for location access (ISO time), or `undefined`.
+   * Set by `markFailed` for that one code and cleared by any other failure. It drives the pause
+   * before an automatic sync tries the session again. Not indexed and optional: sessions written
+   * before it existed simply have none, so no upgrade step is needed.
+   */
+  accessDeniedAt?: string
   overReceive: boolean
   excessTotal: number
   sequence: number
@@ -196,6 +216,8 @@ export class StockOpsDb extends Dexie {
   units!: Table<LocalUnit, string>
   vendors!: Table<LocalVendor, string>
   vendorItems!: Table<LocalVendorItem, string>
+  locations!: Table<LocalLocation, string>
+  userLocations!: Table<LocalUserLocation, [string, string]>
   credentials!: Table<LocalCredential, string>
   sessions!: Table<LocalSession, string>
   sessionItems!: Table<LocalSessionItem, string>
@@ -275,6 +297,17 @@ export class StockOpsDb extends Dexie {
             line.pickedManually = false
           })
       })
+
+    // v4 adds two tables and nothing else: the Lokasi names, and which locations each user may
+    // work in. No upgrade function: the tables start empty, and a device fills them at the next
+    // online login or sync. Until then a user sees no POs, which is the fail-closed answer.
+    //
+    // `userLocations` has a compound primary key, so a user's list is replaced by deleting on the
+    // `userId` index and writing the new rows in one transaction.
+    this.version(4).stores({
+      locations: 'locationId',
+      userLocations: '[userId+locationId], userId',
+    })
   }
 }
 

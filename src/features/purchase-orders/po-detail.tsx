@@ -40,7 +40,11 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
     lineCount: number
   } | null>(null)
 
-  const detail = useLive(() => localRepo.getPurchaseDetail(purchaseId), [purchaseId], undefined)
+  const detail = useLive(
+    () => localRepo.getPurchaseDetail(purchaseId, user?.userId ?? null),
+    [purchaseId, user?.userId],
+    undefined,
+  )
   const unitRows = useLive(() => localRepo.db.units.toArray(), [], [])
   // Device-wide here, filtered to this PO further down. Called next to the other live queries
   // because the two early returns below must not sit between a hook and its siblings.
@@ -51,7 +55,10 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
   if (!detail.purchase) {
     return (
       <Card title="PO tidak ditemukan">
-        <EmptyState>PO ini tidak ada di data lokal. Unduh ulang data saat online.</EmptyState>
+        <EmptyState>
+          PO ini tidak ada di data lokal, atau kamu tidak punya akses ke lokasinya. Unduh ulang data
+          saat online atau hubungi admin.
+        </EmptyState>
       </Card>
     )
   }

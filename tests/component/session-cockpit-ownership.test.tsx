@@ -23,6 +23,14 @@ import { SESSION_STATUS, type SessionStatus } from '~/core/contracts/constants'
 let currentUser: { userId: string; loginId: string; fullName: string; companyId: string } | null =
   null
 let currentSession: LocalSession | undefined
+let locationAccess = true
+
+// The cockpit has exactly one live query whose fallback is the boolean `true` (the access flag);
+// the others fall back to `null`, so this stub can answer only that one.
+vi.mock('~/data/use-live', () => ({
+  useLive: <T,>(_querier: () => Promise<T>, _deps: readonly unknown[], fallback: T) =>
+    (fallback === true ? locationAccess : fallback) as T,
+}))
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => () => undefined,
@@ -90,6 +98,7 @@ function acknowledgeGate() {
 beforeEach(() => {
   currentUser = null
   currentSession = undefined
+  locationAccess = true
 })
 
 describe('kokpit: sesi milik operator lain', () => {
@@ -183,5 +192,74 @@ describe('kokpit: sesi milik sendiri tidak ikut terkunci', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('tablist')).toBeInTheDocument()
     expect(screen.queryByText(/hanya bisa dilihat/)).toBeNull()
+  })
+})
+
+describe('kokpit: akses lokasi', () => {
+  it('pemilik sesi RUNNING dengan locationAccess=false melihat banner dan tombol buang, tanpa scan bar', () => {
+    currentUser = BUDI
+    currentSession = budiSession(SESSION_STATUS.RUNNING)
+    locationAccess = false
+    render(<SessionCockpit sessionId="S1" />)
+
+    expect(screen.getByText(/tidak lagi punya akses ke lokasi PO ini/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Buang sesi dari perangkat' })).toBeInTheDocument()
+    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('pemilik sesi RUNNING dengan locationAccess=true tidak melihat banner kehilangan akses', () => {
+    currentUser = BUDI
+    currentSession = budiSession(SESSION_STATUS.RUNNING)
+    locationAccess = true
+    render(<SessionCockpit sessionId="S1" />)
+
+    expect(screen.queryByText(/tidak lagi punya akses ke lokasi PO ini/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Buang sesi dari perangkat' })).toBeNull()
+  })
+
+  it('non-pemilik sesi RUNNING dengan locationAccess=false tidak melihat banner kehilangan akses maupun tombol buang', () => {
+    currentUser = RAMA
+    currentSession = budiSession(SESSION_STATUS.RUNNING)
+    locationAccess = false
+    render(<SessionCockpit sessionId="S1" />)
+    acknowledgeGate()
+
+    expect(screen.queryByText(/tidak lagi punya akses ke lokasi PO ini/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Buang sesi dari perangkat' })).toBeNull()
+  })
+
+  it('pemilik sesi FAILED dengan failureCode LOCATION_FORBIDDEN melihat tombol buang', () => {
+    currentUser = BUDI
+    currentSession = {
+      ...budiSession(SESSION_STATUS.FAILED),
+      failureCode: 'LOCATION_FORBIDDEN',
+    }
+    render(<SessionCockpit sessionId="S1" />)
+
+    expect(screen.getByRole('button', { name: 'Buang sesi dari perangkat' })).toBeInTheDocument()
+  })
+
+  it('non-pemilik sesi FAILED dengan failureCode LOCATION_FORBIDDEN tidak melihat tombol buang', () => {
+    currentUser = RAMA
+    currentSession = {
+      ...budiSession(SESSION_STATUS.FAILED),
+      failureCode: 'LOCATION_FORBIDDEN',
+    }
+    render(<SessionCockpit sessionId="S1" />)
+    acknowledgeGate()
+
+    expect(screen.queryByRole('button', { name: 'Buang sesi dari perangkat' })).toBeNull()
+  })
+
+  it('pemilik sesi FAILED dengan failureCode SERVER_ERROR tidak melihat tombol buang', () => {
+    currentUser = BUDI
+    currentSession = {
+      ...budiSession(SESSION_STATUS.FAILED),
+      failureCode: 'SERVER_ERROR',
+    }
+    render(<SessionCockpit sessionId="S1" />)
+
+    expect(screen.queryByRole('button', { name: 'Buang sesi dari perangkat' })).toBeNull()
   })
 })

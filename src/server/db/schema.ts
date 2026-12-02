@@ -178,3 +178,28 @@ export const documentHistory = mysqlTable('document_history', {
   refId: bigint('ref_id', { mode: 'bigint' }),
   date: timestamp('date', { mode: 'string' }),
 })
+
+/**
+ * Location access. `segment` says which segment holds the locations (found by name and count,
+ * never by id: ids differ per tenant), `segment_detail` maps one location of that segment to a
+ * `location_id`, and `segment_user` says which details a user may work in.
+ */
+export const segment = mysqlTable('segment', {
+  segmentId: bigint('segment_id', { mode: 'bigint' }).primaryKey(),
+  name: varchar('name', { length: 255 }),
+  count: int('count'),
+})
+
+export const segmentDetail = mysqlTable('segment_detail', {
+  segmentDetailId: bigint('segment_detail_id', { mode: 'bigint' }).primaryKey(),
+  segmentId: bigint('segment_id', { mode: 'bigint' }),
+  name: varchar('name', { length: 255 }),
+  locationId: bigint('location_id', { mode: 'bigint' }),
+})
+
+export const segmentUser = mysqlTable('segment_user', {
+  segmentUserId: bigint('segment_user_id', { mode: 'bigint' }).primaryKey(),
+  userId: bigint('user_id', { mode: 'bigint' }),
+  segmentDetailId: bigint('segment_detail_id', { mode: 'bigint' }),
+  locationId: bigint('location_id', { mode: 'bigint' }),
+})

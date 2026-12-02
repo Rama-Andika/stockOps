@@ -15,6 +15,9 @@ export const TEST_TABLES = [
   'pos_unit',
   'vendor',
   'sysuser',
+  'segment_user',
+  'segment_detail',
+  'segment',
 ] as const
 
 /** Reference fixture data (recreated for each test). */
@@ -44,6 +47,16 @@ export const FIXTURE = {
     PI_OTHER: '720593553977261001',
   },
   location: { L1: '5044048676177565078', L2: '6660031' },
+  segment: { LOKASI: '504404474074185237', BUSINESS_TYPE: '5044049090104751147' },
+  segmentDetail: {
+    // Lokasi "BALI MADOLAN", location_id = location.L1
+    LOC_L1: '720593033905144137',
+    // Lokasi "CM TAMAN GRIYA", location_id = location.L2
+    LOC_L2: '7770031',
+    // Detail segmen Business Type ("Retail") milik lokasi L2. Harus selalu diabaikan.
+    BT_L2: '1000141',
+  },
+  locationName: { L1: 'BALI MADOLAN', L2: 'CM TAMAN GRIYA' },
   currency: { IDR: '504404384818397770' },
 } as const
 
@@ -122,6 +135,36 @@ export async function seedBase(): Promise<void> {
       (${purchaseItem.PI_DRAFT}, ${purchase.DRAFT}, ${item.I1}, 1, ${uom.KARTON}, 'OPEN', 100000.00, 0.00),
       (${purchaseItem.PI_OTHER}, ${purchase.CHECKED_OTHER_LOC}, ${item.I1}, 7, ${uom.KARTON}, 'OPEN', 100000.00, 0.00)
   `)
+
+  const { segment, segmentDetail } = FIXTURE
+
+  await db.execute(sql`
+    INSERT INTO segment (segment_id, name, type, \`function\`, column_name, \`count\`) VALUES
+      (${segment.LOKASI}, 'Lokasi', 'NBAL', 'N/A', 'segment1_id', 1),
+      (${segment.BUSINESS_TYPE}, 'Business Type', 'N/A', 'N/A', 'segment2_id', 2)
+  `)
+
+  await db.execute(sql`
+    INSERT INTO segment_detail
+      (segment_detail_id, segment_id, name, ref_id, code, level, type, location_id,
+       type_sales_report, ref_segment_detail_id, status, business_type)
+    VALUES
+      (${segmentDetail.LOC_L1}, ${segment.LOKASI}, 'BALI MADOLAN', 0, '281', 0, '', ${location.L1}, 3, 0, 0, 0),
+      (${segmentDetail.LOC_L2}, ${segment.LOKASI}, 'CM TAMAN GRIYA', 0, '127', 0, '', ${location.L2}, 3, 0, 0, 0),
+      (${segmentDetail.BT_L2}, ${segment.BUSINESS_TYPE}, 'Retail', ${segmentDetail.LOC_L2}, '341', 2, '', ${location.L2}, 3, 0, 0, 1)
+  `)
+
+  // Every fixture user may work in BOTH test locations, which is how the app behaved before access
+  // was enforced. Tests of the restriction itself replace these rows with grantLocations().
+  await db.execute(sql`
+    INSERT INTO segment_user (segment_user_id, user_id, segment_detail_id, location_id) VALUES
+      ('800001', ${user.ACTIVE}, ${segmentDetail.LOC_L1}, ${location.L1}),
+      ('800002', ${user.ACTIVE}, ${segmentDetail.LOC_L2}, ${location.L2}),
+      ('800003', ${user.ACTIVE_2}, ${segmentDetail.LOC_L1}, ${location.L1}),
+      ('800004', ${user.ACTIVE_2}, ${segmentDetail.LOC_L2}, ${location.L2}),
+      ('800005', ${user.INACTIVE}, ${segmentDetail.LOC_L1}, ${location.L1}),
+      ('800006', ${user.INACTIVE}, ${segmentDetail.LOC_L2}, ${location.L2})
+  `)
 }
 
 export async function seedAll(): Promise<void> {
@@ -171,4 +214,35 @@ export function makeSessionPayload(overrides: Partial<Record<string, unknown>> =
     ],
   }
   return { ...base, ...overrides }
+}
+
+/** Every location of the fixture; what a pull may send when the test is not about access. */
+export const ALL_TEST_SCOPE = { locationIds: [FIXTURE.location.L1, FIXTURE.location.L2] }
+
+const DETAIL_BY_LOCATION: Record<string, string> = {
+  [FIXTURE.location.L1]: FIXTURE.segmentDetail.LOC_L1,
+  [FIXTURE.location.L2]: FIXTURE.segmentDetail.LOC_L2,
+}
+
+/**
+ * Replaces ALL access rows of one user by rows for exactly these locations (Lokasi segment).
+ * An empty list leaves the user with no access at all.
+ */
+export async function grantLocations(
+  userId: string,
+  locationIds: readonly string[],
+): Promise<void> {
+  const db = getDb()
+  await db.execute(sql`DELETE FROM segment_user WHERE user_id = ${userId}`)
+  let index = 0
+  for (const locationId of locationIds) {
+    const detailId = DETAIL_BY_LOCATION[locationId]
+    if (!detailId) throw new Error(`Lokasi uji tidak dikenal: ${locationId}`)
+    index += 1
+    const rowId = `${userId}${index}`
+    await db.execute(sql`
+      INSERT INTO segment_user (segment_user_id, user_id, segment_detail_id, location_id)
+      VALUES (${rowId}, ${userId}, ${detailId}, ${locationId})
+    `)
+  }
 }

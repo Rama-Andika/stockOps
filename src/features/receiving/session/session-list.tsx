@@ -19,10 +19,15 @@ export function SessionList() {
   const online = useAppStore((state) => state.online)
   const user = useAppStore((state) => state.user)
   const syncing = useAppStore((state) => state.syncing)
-  const pendingCount = useAppStore((state) => state.pendingCount)
   const sync = useAppStore((state) => state.sync)
 
-  const sessions = useLive(() => localRepo.listSessions(), [], [])
+  // Sessions of colleagues are listed only when their PO is in one of this operator's locations;
+  // the operator's own sessions always show.
+  const sessions = useLive(
+    () => localRepo.listSessionsVisibleTo(user?.userId ?? null),
+    [user?.userId],
+    [],
+  )
   const itemCounts = useLive(() => localRepo.countItemsBySession(), [], new Map<string, number>())
 
   const rejectedCount = useMemo(
@@ -33,11 +38,22 @@ export function SessionList() {
     () => sessions.filter((session) => session.status === SESSION_STATUS.RUNNING).length,
     [sessions],
   )
-  // Kept separate from `runningCount` on purpose. `runningCount` feeds SendStatusStrip, which
-  // states a fact about the DEVICE ("1 sesi masih berjalan … belum dikirim") and is right to
-  // count everybody's. The line below the strip speaks TO the operator ("selesaikan satu per
-  // satu") and would be an instruction they cannot follow if it counted sessions they are not
-  // allowed to finish.
+  // Counted from the list this operator can see, like `runningCount`. The store's `pendingCount`
+  // counts every session on the device, including colleagues' sessions in locations this list
+  // hides, and a strip saying "3 dokumen belum terkirim" above one visible row reads as a lost
+  // document. The app bar badge keeps the device-wide figure.
+  const queuedCount = useMemo(
+    () =>
+      sessions.filter(
+        (session) =>
+          session.status === SESSION_STATUS.PENDING || session.status === SESSION_STATUS.FAILED,
+      ).length,
+    [sessions],
+  )
+  // Kept separate from `runningCount` on purpose. `runningCount` feeds SendStatusStrip and counts
+  // every VISIBLE running session, colleagues' included. The line below the strip speaks TO the
+  // operator ("selesaikan satu per satu") and would be an instruction they cannot follow if it
+  // counted sessions they are not allowed to finish.
   const myRunningCount = useMemo(
     () =>
       sessions.filter(
@@ -89,7 +105,7 @@ export function SessionList() {
       ) : null}
 
       <SendStatusStrip
-        pendingCount={pendingCount}
+        pendingCount={queuedCount}
         runningCount={runningCount}
         syncing={syncing}
         online={online}

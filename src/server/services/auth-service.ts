@@ -5,6 +5,7 @@ import { computeFingerprint, safeEqual, verifyLegacyPassword } from '~/server/cr
 import { serverEnv } from '~/server/env'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
+import { getLocationIdsByUser } from '~/server/services/location-access'
 import {
   createLoginThrottle,
   normalizeLoginKey,
@@ -92,6 +93,7 @@ export async function loginOnline(
     }
 
     throttle.recordSuccess(input.loginId)
+    const access = await getLocationIdsByUser([String(match.userId)], db)
 
     return {
       ok: true,
@@ -106,6 +108,7 @@ export async function loginOnline(
       fingerprint: computeFingerprint(input.password),
       serverTime: new Date().toISOString(),
       sessionTtlDays: serverEnv.sessionTtlDays,
+      locationIds: access.get(String(match.userId)) ?? [],
     }
   } catch (error) {
     // A broken database is not the user's mistake: take the attempt back.
@@ -167,6 +170,27 @@ export async function checkCredentialRevocations(
     }
   }
   return revoked
+}
+
+/**
+ * `checkCredentialRevocations` plus, for every user whose credential is still valid, the
+ * locations they may work in. The device calls this at every sync: it is how a granted or taken
+ * back location reaches a PDT that has been offline.
+ */
+export async function checkCredentialsWithAccess(
+  credentials: readonly CredentialFingerprint[],
+  db: Database = getDb(),
+): Promise<CheckCredentialsResult> {
+  const revoked = await checkCredentialRevocations(credentials, db)
+  const revokedIds = new Set(revoked.map((entry) => entry.userId))
+  const validIds = [...new Set(credentials.map((credential) => credential.userId))].filter(
+    (userId) => !revokedIds.has(userId),
+  )
+  const byUser = await getLocationIdsByUser(validIds, db)
+  return {
+    revoked,
+    access: validIds.map((userId) => ({ userId, locationIds: byUser.get(userId) ?? [] })),
+  }
 }
 
 /** Returned/thrown when a request carries no credential the server still accepts. */

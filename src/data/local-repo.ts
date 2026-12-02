@@ -2,6 +2,7 @@ import {
   getOfflineDb,
   type LocalCredential,
   type LocalItem,
+  type LocalLocation,
   type LocalPurchase,
   type LocalPurchaseItem,
   type LocalSession,
@@ -14,7 +15,17 @@ import {
 } from '~/data/local-db'
 import { newUuid } from '~/core/identity/uuid'
 import { toLocalDateTime } from '~/core/receiving/receive-date'
-import { SESSION_STATUS, type SessionStatus } from '~/core/contracts/constants'
+import { normalizeLocationIds, sameLocationIds } from '~/core/access/location-ids'
+import {
+  ACCESS_RETRY_BACKOFF_MS,
+  LOCATION_FORBIDDEN_CODE,
+  PURCHASE_COVERAGE_META_KEY,
+  PURCHASES_PULLED_AT_META_KEY,
+  PURCHASES_STALE_META_KEY,
+  SESSION_STATUS,
+  USER_LOCATIONS_KNOWN_META_PREFIX,
+  type SessionStatus,
+} from '~/core/contracts/constants'
 import {
   DIAG_LOG_MAX,
   DIAG_MESSAGE_MAX,
@@ -137,6 +148,17 @@ let logWritesSincePrune = 0
 
 function nowIso(): string {
   return new Date().toISOString()
+}
+
+function emptyProgress(): PurchaseProgress {
+  return {
+    orderedTotal: 0,
+    serverReceivedTotal: 0,
+    localPendingTotal: 0,
+    totalReceivedTotal: 0,
+    progress: progressOf(0, 0),
+    items: new Map(),
+  }
 }
 
 /**
@@ -456,10 +478,11 @@ export class LocalRepository {
   }
 
   /**
-   * PO list + progress summary (computed in a single pass, not per PO).
+   * PO list + progress summary (computed in a single pass, not per PO), limited to POs in
+   * locations this user may work in.
    * Progress = synced qty (server snapshot) + unsent local session qty.
    */
-  async listPurchaseSummaries(): Promise<
+  async listPurchaseSummaries(userId: string | null): Promise<
     Array<
       LocalPurchase & {
         orderedTotal: number
@@ -475,6 +498,8 @@ export class LocalRepository {
       this.db.purchaseItems.toArray(),
       this.db.sessions.toArray(),
     ])
+    const allowed = await this.getUserLocationIds(userId)
+    const visible = purchases.filter((purchase) => allowed.has(purchase.locationId))
 
     const ordered = new Map<string, number>()
     const serverReceived = new Map<string, number>()
@@ -506,7 +531,7 @@ export class LocalRepository {
       )
     }
 
-    return purchases.map((purchase) => {
+    return visible.map((purchase) => {
       const orderedTotal = ordered.get(purchase.purchaseId) ?? 0
       const serverReceivedTotal = serverReceived.get(purchase.purchaseId) ?? 0
       const localPendingTotal = localPending.get(purchase.purchaseId) ?? 0
@@ -540,24 +565,26 @@ export class LocalRepository {
   }
 
   /**
-   * Other POs on this device that contain the given item, newest first. Used when a scan resolves
-   * to a known item that is not on the PO being received: the operator can be told where it DOES
-   * belong instead of only where it does not.
+   * Other POs on this device in the user's allowed locations that contain the given item, newest
+   * first. Used when a scan resolves to a known item that is not on the PO being received: the
+   * operator can be told where it DOES belong instead of only where it does not.
    *
-   * `rows` holds at most `limit` POs, newest first; `total` counts ALL of them. They are separate
-   * because the scan card names one PO and reports the rest as a count — deriving that count from
-   * `rows.length` capped it at `limit - 1`, so an item on nine other POs was shown as "+4".
+   * `rows` holds at most `limit` POs, newest first; `total` counts ALL visible ones. They are
+   * separate because the scan card names one PO and reports the rest as a count — deriving that
+   * count from `rows.length` capped it at `limit - 1`, so an item on nine other POs was shown as
+   * "+4".
    *
    * No status filter is needed — the local `purchases` table only ever holds POs that may be
    * received: the pull fetches CHECKED ones only, and refreshPurchases drops those that have
-   * since closed. A purchase
-   * item whose PO is not in the table at all is dropped by the `Boolean` filter below; since
-   * `replacePurchases` rewrites both tables in one transaction that cannot happen today, so the
-   * filter is defensive — but it is also what keeps `total` counting only POs that really exist.
+   * since closed. A purchase item whose PO is not in the table at all is dropped by the filter
+   * below; since `replacePurchases` rewrites both tables in one transaction that cannot happen
+   * today, so the filter is defensive — but it is also what keeps `total` counting only POs that
+   * really exist and are allowed for this user.
    */
   async findPurchasesWithItem(
     itemMasterId: string,
     excludePurchaseId: string,
+    userId: string | null,
     limit = 5,
   ): Promise<{
     rows: Array<{ purchaseId: string; number: string | null; vendorName: string }>
@@ -572,9 +599,14 @@ export class LocalRepository {
     )
     if (ids.length === 0) return { rows: [], total: 0 }
 
-    const purchases = await this.db.purchases.bulkGet(ids)
+    const [purchases, allowed] = await Promise.all([
+      this.db.purchases.bulkGet(ids),
+      this.getUserLocationIds(userId),
+    ])
     const found = purchases
-      .filter((purchase): purchase is LocalPurchase => Boolean(purchase))
+      .filter((purchase): purchase is LocalPurchase =>
+        Boolean(purchase && allowed.has(purchase.locationId)),
+      )
       // `purchDate` is stored as 'YYYY-MM-DD HH:mm:ss', so plain string order is date order.
       .sort((a, b) => (b.purchDate ?? '').localeCompare(a.purchDate ?? ''))
 
@@ -866,19 +898,37 @@ export class LocalRepository {
   }
 
   /**
-   * The outbox: sessions waiting to be pushed, oldest first by `sequence`.
+   * The outbox: sessions waiting to be pushed, oldest first by `sequence`, except sessions the
+   * server refused for location access (`LOCATION_FORBIDDEN`), which always go last.
    *
-   * The order is load-bearing. One push carries a limited number of sessions, so without
-   * oldest-first a device with a long queue could starve its earliest delivery indefinitely.
+   * When `respectAccessBackoff` is true (automatic syncs), sessions refused for location access
+   * within `ACCESS_RETRY_BACKOFF_MS` are skipped so they wait out their pause; manual syncs omit
+   * the option and try everything.
    *
    * SYNCING is deliberately absent. Sync runs never overlap, so anything still marked SYNCING
    * is a leftover from a crashed run; `resetStaleSyncingSessions` returns those to PENDING at
    * the start of every run, which is what puts them back in this list.
    */
-  async outboxSessions(): Promise<LocalSession[]> {
+  async outboxSessions(
+    options: { respectAccessBackoff?: boolean; now?: number } = {},
+  ): Promise<LocalSession[]> {
     const pending = await this.db.sessions.where('status').equals(SESSION_STATUS.PENDING).toArray()
     const failed = await this.db.sessions.where('status').equals(SESSION_STATUS.FAILED).toArray()
-    return [...pending, ...failed].sort((a, b) => a.sequence - b.sequence)
+    const now = options.now ?? Date.now()
+    const waiting = (session: LocalSession): boolean => {
+      if (session.failureCode !== LOCATION_FORBIDDEN_CODE || !session.accessDeniedAt) return false
+      return now - Date.parse(session.accessDeniedAt) < ACCESS_RETRY_BACKOFF_MS
+    }
+    const refused = (session: LocalSession): number =>
+      session.failureCode === LOCATION_FORBIDDEN_CODE ? 1 : 0
+    return (
+      [...pending, ...failed]
+        .filter((session) => !(options.respectAccessBackoff && waiting(session)))
+        // Sessions the server refused for location access go last, whatever their age: a batch holds
+        // at most MAX_PUSH_SESSIONS, and a pile of refused sessions at the front would starve the
+        // sessions that can actually be accepted.
+        .sort((a, b) => refused(a) - refused(b) || a.sequence - b.sequence)
+    )
   }
 
   async setSessionStatus(sessionId: string, status: SessionStatus): Promise<void> {
@@ -1030,6 +1080,7 @@ export class LocalRepository {
         status: SESSION_STATUS.FAILED,
         lastError: error,
         failureCode: code ?? null,
+        accessDeniedAt: code === LOCATION_FORBIDDEN_CODE ? nowIso() : undefined,
         updatedAt: nowIso(),
       })
     })
@@ -1145,8 +1196,12 @@ export class LocalRepository {
     }
   }
 
-  async getPurchaseDetail(purchaseId: string): Promise<PurchaseDetail> {
+  async getPurchaseDetail(purchaseId: string, userId: string | null): Promise<PurchaseDetail> {
     const purchase = await this.getPurchase(purchaseId)
+    if (purchase && !(await this.getUserLocationIds(userId)).has(purchase.locationId)) {
+      // Same answer as a PO that is not on the device: the screen already knows how to show it.
+      return { purchase: undefined, items: [], progress: emptyProgress() }
+    }
     const rawItems = await this.getPurchaseItems(purchaseId)
     const progress = await this.getPurchaseProgress(purchaseId, rawItems)
     // One read for the master data of every line, instead of one read per line. A live query
@@ -1171,6 +1226,144 @@ export class LocalRepository {
       }
     })
     return { purchase, items, progress }
+  }
+
+  /* ------------------------ Location access ------------------------ */
+
+  /**
+   * Replaces the locations of ONE user by exactly this list. Delete and write happen in one
+   * transaction, so a reader never sees a half-replaced list. It also records that the device
+   * has learned this user's locations, even when the list is empty: that is what tells "the
+   * server gave this user nothing" apart from "this device has not asked yet".
+   */
+  async setUserLocations(userId: string, locationIds: readonly string[]): Promise<void> {
+    const ids = normalizeLocationIds(locationIds)
+    await this.db.transaction('rw', [this.db.userLocations, this.db.meta], async () => {
+      await this.db.userLocations.where('userId').equals(userId).delete()
+      await this.db.userLocations.bulkPut(ids.map((locationId) => ({ userId, locationId })))
+      await this.db.meta.put({
+        key: `${USER_LOCATIONS_KNOWN_META_PREFIX}${userId}`,
+        value: nowIso(),
+      })
+    })
+  }
+
+  /** True once the server has told this device which locations the user may work in. */
+  async hasLearnedUserLocations(userId: string | null): Promise<boolean> {
+    if (!userId) return false
+    return (await this.getMeta(`${USER_LOCATIONS_KNOWN_META_PREFIX}${userId}`)) !== null
+  }
+
+  /** The locations a user may work in. No user, or a user with no rows, means no access. */
+  async getUserLocationIds(userId: string | null): Promise<Set<string>> {
+    if (!userId) return new Set()
+    const rows = await this.db.userLocations.where('userId').equals(userId).toArray()
+    return new Set(rows.map((row) => row.locationId))
+  }
+
+  /** Union of the locations of every user cached on this device, sorted. */
+  async listAllUserLocationIds(): Promise<string[]> {
+    const rows = await this.db.userLocations.toArray()
+    return normalizeLocationIds(rows.map((row) => row.locationId))
+  }
+
+  async replaceLocations(rows: ReadonlyArray<{ locationId: string; name: string }>): Promise<void> {
+    const at = nowIso()
+    await this.db.transaction('rw', this.db.locations, async () => {
+      await this.db.locations.clear()
+      await this.db.locations.bulkPut(rows.map((row) => ({ ...row, updatedAt: at })))
+    })
+  }
+
+  async listLocations(): Promise<LocalLocation[]> {
+    return this.db.locations.toArray()
+  }
+
+  /**
+   * Remembers which locations the PO list on this device now covers. Called right after a PO
+   * download is swapped in, so that the next sync can tell whether the users' locations have
+   * changed since.
+   */
+  async recordPullCoverage(): Promise<void> {
+    await this.setMeta(
+      PURCHASE_COVERAGE_META_KEY,
+      JSON.stringify(await this.listAllUserLocationIds()),
+    )
+  }
+
+  /**
+   * True when the locations of the cached users equal what the last PO download covered. Missing
+   * or unreadable coverage counts as NOT current: a device that never recorded it (a first run,
+   * or an app update) is refreshed once, which is what hides POs it should not hold any more.
+   */
+  async isPullCoverageCurrent(): Promise<boolean> {
+    const raw = await this.getMeta(PURCHASE_COVERAGE_META_KEY)
+    if (raw === null) return false
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (!Array.isArray(parsed)) return false
+      return sameLocationIds(parsed.map(String), await this.listAllUserLocationIds())
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Whether this user may keep working on the PO they started a session for. Two cases are NOT
+   * treated as forbidden, because locking an operator out of work already in their hands on a
+   * guess would be worse than letting the server decide at sync time:
+   * - the PO is not on the device (it has left the list since the session began);
+   * - the device has never learned this user's locations (right after an app update, while
+   *   offline), so an empty list means "unknown", not "taken away".
+   * Once the locations ARE known, a PO outside them is forbidden. This is only the guard for
+   * continuing a session; the lists themselves stay fail-closed.
+   */
+  async canAccessPurchase(userId: string | null, purchaseId: string): Promise<boolean> {
+    const purchase = await this.getPurchase(purchaseId)
+    if (!purchase) return true
+    if (!(await this.hasLearnedUserLocations(userId))) return true
+    return (await this.getUserLocationIds(userId)).has(purchase.locationId)
+  }
+
+  /**
+   * True when the PO list was swapped within `maxAgeMs`, nothing is waiting to be retried, and it
+   * covers the locations of the users cached now. A login uses it to skip a second download of a
+   * list that the automatic sync it triggered has just fetched.
+   */
+  async isPurchaseListFresh(maxAgeMs: number, now: number = Date.now()): Promise<boolean> {
+    const pulledAt = await this.getMeta(PURCHASES_PULLED_AT_META_KEY)
+    if (pulledAt === null) return false
+    const age = now - Date.parse(pulledAt)
+    if (!Number.isFinite(age) || age < 0 || age > maxAgeMs) return false
+    if ((await this.getMeta(PURCHASES_STALE_META_KEY)) === '1') return false
+    return this.isPullCoverageCurrent()
+  }
+
+  /**
+   * The sessions this user may see, newest first: all of their own, plus a colleague's only when
+   * the PO sits in one of this user's locations. A colleague's session whose PO is not on the
+   * device stays hidden, because its location is unknown (fail-closed).
+   */
+  async listSessionsVisibleTo(userId: string | null): Promise<LocalSession[]> {
+    const [sessions, allowed] = await Promise.all([
+      this.listSessions(),
+      this.getUserLocationIds(userId),
+    ])
+    const foreignPurchaseIds = [
+      ...new Set(
+        sessions
+          .filter((session) => session.userId !== userId)
+          .map((session) => session.purchaseId),
+      ),
+    ]
+    const purchases = await this.db.purchases.bulkGet(foreignPurchaseIds)
+    const visiblePurchaseIds = new Set<string>()
+    for (const purchase of purchases) {
+      if (purchase && allowed.has(purchase.locationId)) visiblePurchaseIds.add(purchase.purchaseId)
+    }
+    return sessions.filter(
+      (session) => session.userId === userId || visiblePurchaseIds.has(session.purchaseId),
+    )
   }
 
   /* -------------------------- Credentials -------------------------- */
@@ -1202,12 +1395,26 @@ export class LocalRepository {
    */
   async removeCredentialsForUsers(userIds: readonly string[]): Promise<number> {
     if (userIds.length === 0) return 0
-    const keys = await this.db.credentials
-      .where('userId')
-      .anyOf([...userIds])
-      .primaryKeys()
-    await this.db.credentials.bulkDelete(keys)
-    return keys.length
+    return this.db.transaction(
+      'rw',
+      [this.db.credentials, this.db.userLocations, this.db.meta],
+      async () => {
+        const keys = await this.db.credentials
+          .where('userId')
+          .anyOf([...userIds])
+          .primaryKeys()
+        await this.db.credentials.bulkDelete(keys)
+        // A revoked user's locations must not keep widening the PO list the device downloads.
+        await this.db.userLocations
+          .where('userId')
+          .anyOf([...userIds])
+          .delete()
+        await this.db.meta.bulkDelete(
+          userIds.map((userId) => `${USER_LOCATIONS_KNOWN_META_PREFIX}${userId}`),
+        )
+        return keys.length
+      },
+    )
   }
 }
 

@@ -18,6 +18,7 @@ import { serverEnv } from '~/server/env'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
 import { checkCredentialRevocations, UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
+import { getLocationIdsByUser } from '~/server/services/location-access'
 import { buildNumber, buildPrefix } from '~/core/identity/doc-number'
 import { composeId, IdGenerator, maxIdForApp, minIdForApp } from '~/core/identity/ids'
 import {
@@ -33,6 +34,7 @@ import { dec2 } from '~/core/money/num'
 import { evaluateSession, type LineEvaluation } from '~/core/receiving/over-receive'
 import { sanitizeReceiveDate } from '~/core/receiving/receive-date'
 import {
+  LOCATION_FORBIDDEN_CODE,
   PULLABLE_PURCHASE_STATUS,
   RECEIVE_STATUS_DRAFT,
   NOTE_SESSION_PREFIX,
@@ -428,10 +430,15 @@ type PlanOutcome = { ok: true; plan: SessionPlan } | { ok: false; result: SyncSe
 /**
  * Reads what the session refers to and checks it, steps 2 to 6 of the story told in
  * processSession. Writes nothing. A session that must be refused comes back as `ok: false` with
- * the answer to send; both refusals about the PO are PERMANENT, so the device turns the session
- * into a rejection and drops it from the queue instead of retrying forever.
+ * the answer to send; the two refusals about the PO are PERMANENT (the device turns the session
+ * into a rejection and drops it from the queue), while the location-access refusal is temporary so
+ * the session waits as FAILED and goes through once access is granted again.
  */
-async function planSession(ctx: SyncContext, session: ReceiveSessionInput): Promise<PlanOutcome> {
+async function planSession(
+  ctx: SyncContext,
+  session: ReceiveSessionInput,
+  accessByUser: ReadonlyMap<string, readonly string[]>,
+): Promise<PlanOutcome> {
   // 2) The PO must still exist and still be CHECKED. Admin can close or delete it while the
   //    device is offline with a session already open, so its status is re-read here and never
   //    taken from the payload.
@@ -449,6 +456,24 @@ async function planSession(ctx: SyncContext, session: ReceiveSessionInput): Prom
         session,
         'PURCHASE_NOT_CHECKED',
         `PO sudah tidak berstatus ${PULLABLE_PURCHASE_STATUS} dan tidak boleh diterima.`,
+      ),
+    }
+  }
+
+  // 2b) The session's owner must be allowed to receive at the PO's location. Checked AFTER the
+  //     PO's own status so a closed PO keeps its permanent answer, and never before the replay
+  //     lookup in processSession: a document that is already stored answers as a replay even if
+  //     the access was taken back since. A PO with no location (0/NULL) matches nobody's access.
+  //     The answer is temporary on purpose (see LOCATION_FORBIDDEN_CODE): access can be granted
+  //     again, and the session must wait with its lines intact.
+  const purchaseLocation = String(purchase.locationId ?? 0n)
+  if (!(accessByUser.get(session.userId) ?? []).includes(purchaseLocation)) {
+    return {
+      ok: false,
+      result: failed(
+        session,
+        LOCATION_FORBIDDEN_CODE,
+        'Kamu tidak punya akses ke lokasi PO ini. Hubungi admin; dokumen akan terkirim otomatis setelah akses diberikan.',
       ),
     }
   }
@@ -773,7 +798,7 @@ async function writeReceiveDocument(
 
 /**
  * One session, start to finish. In order: replay (the session was stored already), plan (read and
- * check what it refers to), write (the document and its lines).
+ * check what it refers to, including location access), write (the document and its lines).
  *
  * The lock on the session id serializes two pushes of the SAME session, so it is never stored
  * twice. Every refusal below is an answer, not an exception: one bad session never sinks the
@@ -784,6 +809,7 @@ async function processSession(
   session: ReceiveSessionInput,
   alreadyStored: ExistingReceive | null,
   idempotencyFloorId: bigint,
+  accessByUser: ReadonlyMap<string, readonly string[]>,
 ): Promise<SyncSessionResult> {
   const sessionLockName = `stockops:sess:${session.sessionId}`
 
@@ -795,7 +821,7 @@ async function processSession(
     //    found by the check inside the transaction in writeReceiveDocument.
     if (alreadyStored) return buildReplayResult(ctx.db, session, alreadyStored)
 
-    const planned = await planSession(ctx, session)
+    const planned = await planSession(ctx, session, accessByUser)
     if (!planned.ok) return planned.result
 
     return writeReceiveDocument(ctx, session, planned.plan, idempotencyFloorId)
@@ -857,6 +883,17 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
     0,
   )
 
+  // One lookup for the owners of every session that is not stored yet. Sessions already stored
+  // never reach the access check (they answer as replays), so their owners are not even looked up.
+  const ownersToCheck = [
+    ...new Set(
+      input.sessions
+        .filter((session) => !alreadyStored.has(session.sessionId))
+        .map((session) => session.userId),
+    ),
+  ]
+  const accessByUser = await getLocationIdsByUser(ownersToCheck, ctx.db)
+
   const results: SyncSessionResult[] = []
   let waitedMs = lookup.waitedMs
   for (const session of input.sessions) {
@@ -867,6 +904,7 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
           session,
           alreadyStored.get(session.sessionId) ?? null,
           idempotencyFloorId,
+          accessByUser,
         ),
       )
       const result = ran.value

@@ -65,6 +65,9 @@ function summary(index: number): Summary {
 }
 
 let summaryRows: Summary[] = []
+let locationRows: Array<{ locationId: string; name: string; updatedAt: string }> = []
+let userLocationIds: string[] = ['L1']
+let userLocationsLearned = true
 
 vi.mock('@tanstack/react-router', () => ({
   // The PO card and the "continue session" banner render <Link>; a plain <a> is enough here.
@@ -78,6 +81,9 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('~/data/local-repo', () => ({
   localRepo: {
     listPurchaseSummaries: () => Promise.resolve(summaryRows),
+    listLocations: () => Promise.resolve(locationRows),
+    getUserLocationIds: () => Promise.resolve(new Set(userLocationIds)),
+    hasLearnedUserLocations: () => Promise.resolve(userLocationsLearned),
     runningSessions: () => Promise.resolve([]),
   },
 }))
@@ -88,6 +94,7 @@ vi.mock('~/app/store/app-store', () => ({
       online: true,
       pullProgress: { running: false },
       downloadData: () => Promise.resolve({ ok: true, message: 'ok' }),
+      sync: () => Promise.resolve({ ok: true, message: 'ok' }),
       user: { userId: 'U1', loginId: 'pdt', fullName: 'Operator Satu', companyId: 'C1' },
     }),
 }))
@@ -130,6 +137,9 @@ const searchField = () => screen.getByLabelText('Cari PO')
 beforeEach(() => {
   clearScrollMemory()
   summaryRows = []
+  locationRows = []
+  userLocationIds = ['L1']
+  userLocationsLearned = true
 })
 
 describe('daftar PO tervirtualisasi', () => {
@@ -205,5 +215,65 @@ describe('daftar PO tervirtualisasi', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Belum' }))
 
     await waitFor(() => expect(scroller.scrollTop).toBe(0))
+  })
+
+  it('menampilkan nama lokasi pada baris tanggal kartu PO', async () => {
+    summaryRows = [summary(0)]
+    locationRows = [{ locationId: 'L1', name: 'CM TAMAN GRIYA', updatedAt: '' }]
+
+    render(
+      <ScrollHarness contentHeight={PO_CARD_HEIGHT}>
+        <PoList />
+      </ScrollHarness>,
+    )
+
+    await waitFor(() => expect(screen.getByText(/CM TAMAN GRIYA/)).toBeInTheDocument())
+  })
+
+  it('menampilkan pesan belum punya akses lokasi dan tombol sinkron saat userLocationIds kosong', async () => {
+    summaryRows = []
+    userLocationIds = []
+
+    render(
+      <ScrollHarness contentHeight={PO_CARD_HEIGHT}>
+        <PoList />
+      </ScrollHarness>,
+    )
+
+    await waitFor(() => expect(screen.getByText(/belum punya akses lokasi/i)).toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Sinkronkan sekarang' })).toBeInTheDocument()
+    expect(screen.queryByText('Belum ada data PO di perangkat ini.')).not.toBeInTheDocument()
+  })
+
+  it('membedakan "daftar lokasi belum diunduh" dari "belum punya akses" saat daftar kosong', async () => {
+    summaryRows = []
+    userLocationIds = []
+    userLocationsLearned = false
+
+    render(
+      <ScrollHarness contentHeight={PO_CARD_HEIGHT}>
+        <PoList />
+      </ScrollHarness>,
+    )
+
+    await waitFor(() => expect(screen.getByText(/belum diunduh ke perangkat/i)).toBeInTheDocument())
+    expect(screen.queryByText(/belum punya akses lokasi/i)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sinkronkan sekarang' })).toBeInTheDocument()
+  })
+
+  it('menampilkan pesan belum ada data PO saat user punya akses lokasi', async () => {
+    summaryRows = []
+    userLocationIds = ['L1']
+
+    render(
+      <ScrollHarness contentHeight={PO_CARD_HEIGHT}>
+        <PoList />
+      </ScrollHarness>,
+    )
+
+    await waitFor(() =>
+      expect(screen.getByText('Belum ada data PO di perangkat ini.')).toBeInTheDocument(),
+    )
+    expect(screen.queryByText(/belum punya akses lokasi/i)).not.toBeInTheDocument()
   })
 })

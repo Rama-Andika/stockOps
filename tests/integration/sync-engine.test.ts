@@ -2,8 +2,8 @@ import 'fake-indexeddb/auto'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { closeDb, getDb } from '~/server/db/client'
-import { checkCredentialRevocations, loginOnline } from '~/server/services/auth-service'
-import { pullChunk } from '~/server/services/pull-service'
+import { checkCredentialsWithAccess, loginOnline } from '~/server/services/auth-service'
+import { pullForDevice } from '~/server/services/pull-service'
 import { syncPush } from '~/server/services/sync-service'
 import { StockOpsDb, type LocalCredential } from '~/data/local-db'
 import { computeFingerprint } from '~/server/crypto/credentials'
@@ -11,6 +11,7 @@ import { LocalRepository } from '~/data/local-repo'
 import {
   buildSessionPayload,
   pullAllData,
+  refreshAccess,
   refreshPurchases,
   syncOutbox,
 } from '~/features/sync/engine'
@@ -18,16 +19,19 @@ import type { SyncTransport } from '~/features/sync/transport'
 import type { PullResult } from '~/core/contracts/schemas'
 import { addScannedItem, resolveScan } from '~/features/receiving/scanning'
 import { toLocalDateTime } from '~/core/receiving/receive-date'
-import { MAX_SCAN_QTY, PURCHASES_STALE_META_KEY, SESSION_STATUS } from '~/core/contracts/constants'
-import { CREDENTIALS, FIXTURE, seedAll } from '../server/helpers'
+import {
+  MAX_SCAN_QTY,
+  PURCHASES_PULLED_AT_META_KEY,
+  PURCHASES_STALE_META_KEY,
+  SESSION_STATUS,
+} from '~/core/contracts/constants'
+import { CREDENTIALS, FIXTURE, grantLocations, seedAll } from '../server/helpers'
 
 /** Transport that calls server services directly (without HTTP). */
 const directTransport: SyncTransport = {
   login: (input) => loginOnline(input),
-  checkCredentials: async (input) => ({
-    revoked: await checkCredentialRevocations(input.credentials),
-  }),
-  pull: (input) => pullChunk(input.kind, input.offset, input.limit),
+  checkCredentials: (input) => checkCredentialsWithAccess(input.credentials),
+  pull: (input) => pullForDevice(input),
   push: (input) => syncPush(input),
 }
 
@@ -744,10 +748,18 @@ describe('batas besaran qty scan', () => {
 })
 
 describe('mencari PO lain yang memuat barang', () => {
+  beforeEach(async () => {
+    await repo.setUserLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1, FIXTURE.location.L2])
+  })
+
   it('menemukan PO CHECKED lain dan mengecualikan PO yang sedang dibuka', async () => {
     await pullAllData(repo, directTransport)
 
-    const others = await repo.findPurchasesWithItem(FIXTURE.item.I1, FIXTURE.purchase.CHECKED)
+    const others = await repo.findPurchasesWithItem(
+      FIXTURE.item.I1,
+      FIXTURE.purchase.CHECKED,
+      FIXTURE.user.ACTIVE,
+    )
 
     // I1 ada di CHECKED, DRAFT, dan CHECKED_OTHER_LOC. CHECKED dikecualikan, dan DRAFT tidak
     // pernah ditarik ke perangkat, jadi hanya satu yang tersisa.
@@ -798,7 +810,11 @@ describe('mencari PO lain yang memuat barang', () => {
       })),
     )
 
-    const others = await repo.findPurchasesWithItem(FIXTURE.item.I1, FIXTURE.purchase.CHECKED)
+    const others = await repo.findPurchasesWithItem(
+      FIXTURE.item.I1,
+      FIXTURE.purchase.CHECKED,
+      FIXTURE.user.ACTIVE,
+    )
 
     // Default limit = 5, terbaru dulu: 07 … 03. CHECKED_OTHER_LOC yang paling tua jatuh keluar.
     expect(others.rows.map((row) => row.number)).toEqual([
@@ -816,8 +832,210 @@ describe('mencari PO lain yang memuat barang', () => {
     await pullAllData(repo, directTransport)
 
     // I2 hanya ada di purchase.CHECKED, jadi tidak ada PO lain.
-    const others = await repo.findPurchasesWithItem(FIXTURE.item.I2, FIXTURE.purchase.CHECKED)
+    const others = await repo.findPurchasesWithItem(
+      FIXTURE.item.I2,
+      FIXTURE.purchase.CHECKED,
+      FIXTURE.user.ACTIVE,
+    )
 
     expect(others).toEqual({ rows: [], total: 0 })
+  })
+})
+
+describe('akses lokasi (klien)', () => {
+  it('pullAllData dan refreshPurchases mencatat waktu penarikan daftar PO', async () => {
+    expect(await repo.getMeta(PURCHASES_PULLED_AT_META_KEY)).toBeNull()
+
+    await pullAllData(repo, directTransport)
+    const afterFull = await repo.getMeta(PURCHASES_PULLED_AT_META_KEY)
+    expect(afterFull).not.toBeNull()
+    expect(Number.isFinite(Date.parse(afterFull ?? ''))).toBe(true)
+
+    await repo.setMeta(PURCHASES_PULLED_AT_META_KEY, '2000-01-01T00:00:00.000Z')
+    await refreshPurchases(repo, directTransport)
+    const afterRefresh = await repo.getMeta(PURCHASES_PULLED_AT_META_KEY)
+    expect(Date.parse(afterRefresh ?? '')).toBeGreaterThan(Date.parse('2000-01-01T00:00:00.000Z'))
+  })
+
+  it('pullAllData menyaring PO sesuai akses, menyimpan daftar lokasi, dan merekam cakupan', async () => {
+    await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+    await repo.setUserLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+
+    await pullAllData(repo, directTransport)
+
+    expect(await repo.db.purchases.count()).toBe(1)
+    const locations = await repo.listLocations()
+    expect(locations.map((r) => r.name).sort()).toEqual(['BALI MADOLAN', 'CM TAMAN GRIYA'])
+    expect(await repo.isPullCoverageCurrent()).toBe(true)
+  })
+
+  it('refreshAccess menyimpan daftar lokasi dari server dan melaporkan changed=true sebelum ada cakupan', async () => {
+    const res = await refreshAccess(repo, directTransport)
+    expect(res.changed).toBe(true)
+    expect([...(await repo.getUserLocationIds(FIXTURE.user.ACTIVE))].sort()).toEqual(
+      [FIXTURE.location.L1, FIXTURE.location.L2].sort(),
+    )
+  })
+
+  it('urutan refreshAccess -> pullAllData -> refreshAccess melaporkan changed=false pada pemanggilan kedua', async () => {
+    await refreshAccess(repo, directTransport)
+    await pullAllData(repo, directTransport)
+    const second = await refreshAccess(repo, directTransport)
+    expect(second.changed).toBe(false)
+  })
+
+  it('mendeteksi perubahan akses saat dicabut dan memperbarui daftar PO lewat refreshPurchases', async () => {
+    await refreshAccess(repo, directTransport)
+    await pullAllData(repo, directTransport)
+    expect(await repo.db.purchases.count()).toBe(2)
+
+    await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+    const changed = await refreshAccess(repo, directTransport)
+    expect(changed.changed).toBe(true)
+
+    await refreshPurchases(repo, directTransport)
+    expect(await repo.db.purchases.count()).toBe(1)
+
+    const settled = await refreshAccess(repo, directTransport)
+    expect(settled.changed).toBe(false)
+  })
+
+  it('server lama tanpa field access tidak mengubah daftar lokal dan mengembalikan changed=false', async () => {
+    await repo.setUserLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+    const legacyTransport: SyncTransport = {
+      ...directTransport,
+      checkCredentials: async () => ({ revoked: [] }),
+    }
+    const res = await refreshAccess(repo, legacyTransport)
+    expect(res.changed).toBe(false)
+    expect([...(await repo.getUserLocationIds(FIXTURE.user.ACTIVE))]).toEqual([FIXTURE.location.L1])
+  })
+
+  it('tanpa kredensial ter-cache tidak memanggil transport dan mengembalikan changed=false', async () => {
+    await repo.removeCredentialsForUsers([FIXTURE.user.ACTIVE])
+    const checkCredentials = vi.fn()
+    const spyTransport: SyncTransport = {
+      ...directTransport,
+      checkCredentials,
+    }
+    const res = await refreshAccess(repo, spyTransport)
+    expect(res.changed).toBe(false)
+    expect(checkCredentials).not.toHaveBeenCalled()
+  })
+
+  it('refreshPurchases yang gagal di tengah tidak mengubah tabel locations maupun rekaman cakupan', async () => {
+    await refreshAccess(repo, directTransport)
+    await pullAllData(repo, directTransport)
+    await repo.setUserLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+
+    const failingTransport: SyncTransport = {
+      ...directTransport,
+      pull: async (input) => {
+        if (input.kind === 'purchaseItems') throw new Error('Jaringan putus')
+        return directTransport.pull(input)
+      },
+    }
+    await expect(refreshPurchases(repo, failingTransport)).rejects.toThrow('Jaringan putus')
+    expect(await repo.listLocations()).toHaveLength(2)
+    expect(await repo.isPullCoverageCurrent()).toBe(false)
+  })
+
+  /** A transport that remembers which kinds were asked for, otherwise identical to the real one. */
+  function recordingTransport(kinds: string[]): SyncTransport {
+    return {
+      ...directTransport,
+      pull: async (input) => {
+        kinds.push(input.kind)
+        return directTransport.pull(input)
+      },
+    }
+  }
+
+  it('refreshPurchases tidak mengunduh nama lokasi lagi bila sudah ada dan cakupan tidak berubah', async () => {
+    await refreshAccess(repo, directTransport)
+    await pullAllData(repo, directTransport)
+
+    const kinds: string[] = []
+    await refreshPurchases(repo, recordingTransport(kinds))
+
+    expect(kinds).toContain('purchases')
+    expect(kinds).not.toContain('locations')
+    expect(await repo.listLocations()).toHaveLength(2)
+  })
+
+  it('refreshPurchases mengunduh nama lokasi bila tabel lokasi kosong', async () => {
+    await refreshAccess(repo, directTransport)
+    await pullAllData(repo, directTransport)
+    await repo.replaceLocations([])
+
+    const kinds: string[] = []
+    await refreshPurchases(repo, recordingTransport(kinds))
+
+    expect(kinds).toContain('locations')
+    expect(await repo.listLocations()).toHaveLength(2)
+  })
+
+  it('refreshPurchases mengunduh nama lokasi bila cakupan lokasi user berubah', async () => {
+    await refreshAccess(repo, directTransport)
+    await pullAllData(repo, directTransport)
+    await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+    expect((await refreshAccess(repo, directTransport)).changed).toBe(true)
+
+    const kinds: string[] = []
+    await refreshPurchases(repo, recordingTransport(kinds))
+
+    expect(kinds).toContain('locations')
+  })
+
+  it('refreshAccess berhenti dengan error timeout pendek dan tidak mengubah daftar lokal', async () => {
+    await repo.setUserLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+    const hanging: SyncTransport = {
+      ...directTransport,
+      checkCredentials: () => new Promise(() => {}),
+    }
+
+    await expect(refreshAccess(repo, hanging, { timeoutMs: 50 })).rejects.toThrow('batas waktu')
+    expect([...(await repo.getUserLocationIds(FIXTURE.user.ACTIVE))]).toEqual([FIXTURE.location.L1])
+  })
+
+  it('sesi tertolak LOCATION_FORBIDDEN tetap FAILED, dilewati auto-sync saat jeda, lalu terkirim saat akses kembali', async () => {
+    await pullAllData(repo, directTransport)
+    await repo.setUserLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1, FIXTURE.location.L2])
+
+    const session = await repo.createSession({
+      purchaseId: FIXTURE.purchase.CHECKED,
+      userId: FIXTURE.user.ACTIVE,
+      deviceId: DEVICE,
+    })
+    await addScannedItem(repo, session.sessionId, FIXTURE.purchase.CHECKED, '22001771', 2)
+    await repo.finalizeSession(session.sessionId, {
+      invoiceNumber: 'INV-LOC-1',
+      doNumber: 'DO-LOC-1',
+      receiveDate: toLocalDateTime(new Date()),
+    })
+
+    // Cabut akses L1 di server setelah PO sudah ditarik ke perangkat.
+    await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L2])
+    const deniedOutcome = await syncOutbox(repo, directTransport)
+    expect(deniedOutcome.failed).toBe(1)
+    expect(deniedOutcome.results[0]?.code).toBe('LOCATION_FORBIDDEN')
+
+    const failedRow = await repo.getSession(session.sessionId)
+    expect(failedRow?.status).toBe(SESSION_STATUS.FAILED)
+    expect(failedRow?.failureCode).toBe('LOCATION_FORBIDDEN')
+    expect(failedRow?.accessDeniedAt).toBeTruthy()
+    expect((await repo.outboxSessions()).map((s) => s.sessionId)).toContain(session.sessionId)
+
+    // Auto-sync tepat sesudah penolakan melewati sesi tersebut (backoff).
+    const autoOutcome = await syncOutbox(repo, directTransport, { respectAccessBackoff: true })
+    expect(autoOutcome.attempted).toBe(0)
+
+    // Beri akses kembali, lalu kirim manual -> terkirim dengan nomor resmi.
+    await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1, FIXTURE.location.L2])
+    const okOutcome = await syncOutbox(repo, directTransport)
+    expect(okOutcome.synced).toBe(1)
+    const syncedRow = await repo.getSession(session.sessionId)
+    expect(syncedRow?.status).toBe(SESSION_STATUS.SYNCED)
+    expect(syncedRow?.number).toBeTruthy()
   })
 })

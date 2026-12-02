@@ -11,6 +11,7 @@ import { rowsOf } from '~/server/db/rows'
 import { computeFingerprint } from '~/server/crypto/credentials'
 import { minIdForApp } from '~/core/identity/ids'
 import { getReceivedAggregate } from '~/server/services/pull-service'
+import { getLocationIdsByUser } from '~/server/services/location-access'
 import { syncPush } from '~/server/services/sync-service'
 import type { PushInput, ReceiveSessionInput } from '~/core/contracts/schemas'
 // @ts-expect-error - ESM script without TypeScript declarations
@@ -48,24 +49,32 @@ type Template = {
 /** The demo PO and user that the probe pushes against (npm run db:seed makes them). */
 async function discover(): Promise<Template> {
   const db = getDb()
-  const [po] = rowsOf<Record<string, string>>(
-    await db.execute(
-      sql`SELECT purchase_id, vendor_id, location_id FROM pos_purchase WHERE status = 'CHECKED' ORDER BY purchase_id LIMIT 1`,
-    ),
-  )
-  if (!po) throw new Error('Tidak ada PO berstatus CHECKED. Jalankan npm run db:seed dulu.')
-  const lines = rowsOf<Record<string, string>>(
-    await db.execute(
-      sql`SELECT purchase_item_id, item_master_id, uom_id FROM pos_purchase_item WHERE purchase_id = ${po.purchase_id} ORDER BY purchase_item_id LIMIT 3`,
-    ),
-  )
-  if (lines.length === 0) throw new Error(`PO ${po.purchase_id} tidak punya baris barang.`)
   const [user] = rowsOf<Record<string, string>>(
     await db.execute(
       sql`SELECT user_id, password FROM sysuser WHERE login_id = ${LOGIN_ID} LIMIT 1`,
     ),
   )
   if (!user) throw new Error(`Pengguna "${LOGIN_ID}" tidak ada. Jalankan npm run db:seed dulu.`)
+  const allowedLocations = new Set(
+    (await getLocationIdsByUser([String(user.user_id)], db)).get(String(user.user_id)) ?? [],
+  )
+  const candidates = rowsOf<Record<string, string>>(
+    await db.execute(
+      sql`SELECT purchase_id, vendor_id, location_id FROM pos_purchase WHERE status = 'CHECKED' ORDER BY purchase_id LIMIT 200`,
+    ),
+  )
+  const po = candidates.find((row) => allowedLocations.has(String(row.location_id)))
+  if (!po) {
+    throw new Error(
+      `Pengguna "${LOGIN_ID}" belum punya akses ke lokasi dari PO CHECKED mana pun. Jalankan npm run db:seed dulu.`,
+    )
+  }
+  const lines = rowsOf<Record<string, string>>(
+    await db.execute(
+      sql`SELECT purchase_item_id, item_master_id, uom_id FROM pos_purchase_item WHERE purchase_id = ${po.purchase_id} ORDER BY purchase_item_id LIMIT 3`,
+    ),
+  )
+  if (lines.length === 0) throw new Error(`PO ${po.purchase_id} tidak punya baris barang.`)
   return {
     purchaseId: String(po.purchase_id),
     vendorId: String(po.vendor_id),

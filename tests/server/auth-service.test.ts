@@ -5,11 +5,12 @@ import {
   UNAUTHORIZED_MESSAGE,
   assertAuthorizedDevice,
   checkCredentialRevocations,
+  checkCredentialsWithAccess,
   findAuthorizedUserIds,
   loginOnline,
 } from '~/server/services/auth-service'
 import { computeFingerprint } from '~/server/crypto/credentials'
-import { CREDENTIALS, FIXTURE, queryRows, seedAll } from './helpers'
+import { CREDENTIALS, FIXTURE, grantLocations, queryRows, seedAll } from './helpers'
 
 describe('auth-service', () => {
   beforeEach(async () => {
@@ -80,6 +81,29 @@ describe('auth-service', () => {
       expect(result.ok).toBe(true)
       if (!result.ok) return
       expect(result.user.userId).toBe(FIXTURE.user.INACTIVE)
+    })
+
+    it('mengembalikan daftar lokasi terurut milik user', async () => {
+      const result = await loginOnline({
+        loginId: CREDENTIALS.ACTIVE.loginId,
+        password: CREDENTIALS.ACTIVE.password,
+        deviceId: 'device-a',
+      })
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.locationIds).toEqual([FIXTURE.location.L2, FIXTURE.location.L1])
+    })
+
+    it('tetap mengizinkan login bagi user tanpa akses lokasi dengan locationIds kosong', async () => {
+      await grantLocations(FIXTURE.user.ACTIVE, [])
+      const result = await loginOnline({
+        loginId: CREDENTIALS.ACTIVE.loginId,
+        password: CREDENTIALS.ACTIVE.password,
+        deviceId: 'device-a',
+      })
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.locationIds).toEqual([])
     })
   })
 
@@ -157,6 +181,47 @@ describe('auth-service', () => {
 
     it('mengembalikan array kosong untuk input kosong', async () => {
       expect(await checkCredentialRevocations([])).toEqual([])
+    })
+  })
+
+  describe('checkCredentialsWithAccess', () => {
+    const credActive = () => ({
+      userId: FIXTURE.user.ACTIVE,
+      loginId: CREDENTIALS.ACTIVE.loginId,
+      fingerprint: computeFingerprint(CREDENTIALS.ACTIVE.password),
+    })
+
+    it('mengembalikan revoked kosong dan akses lokasi untuk kredensial valid', async () => {
+      const result = await checkCredentialsWithAccess([credActive()])
+      expect(result).toEqual({
+        revoked: [],
+        access: [
+          {
+            userId: FIXTURE.user.ACTIVE,
+            locationIds: [FIXTURE.location.L2, FIXTURE.location.L1],
+          },
+        ],
+      })
+    })
+
+    it('hanya mengembalikan akses bagi kredensial yang masih valid', async () => {
+      await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
+      const result = await checkCredentialsWithAccess([
+        credActive(),
+        {
+          userId: FIXTURE.user.ACTIVE_2,
+          loginId: CREDENTIALS.ACTIVE_2.loginId,
+          fingerprint: 'salah',
+        },
+      ])
+      expect(result.revoked).toEqual([{ userId: FIXTURE.user.ACTIVE_2, reason: 'CHANGED' }])
+      expect(result.access).toEqual([
+        { userId: FIXTURE.user.ACTIVE, locationIds: [FIXTURE.location.L1] },
+      ])
+    })
+
+    it('mengembalikan revoked dan access kosong untuk daftar kosong', async () => {
+      expect(await checkCredentialsWithAccess([])).toEqual({ revoked: [], access: [] })
     })
   })
 

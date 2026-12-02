@@ -63,8 +63,13 @@ export interface SyncState {
   lastPullAt: string | null
   refresh: () => Promise<void>
   downloadData: () => Promise<ActionResult>
-  sync: () => Promise<ActionResult>
-  refreshPurchases: () => Promise<ActionResult>
+  sync: (options?: { auto?: boolean }) => Promise<ActionResult>
+  /**
+   * `skipIfFresh`: do nothing when the PO list was swapped in the last minute and is still
+   * current. Only the login passes it, so a second download right behind the automatic sync that
+   * the login itself triggered is skipped; the manual button always downloads.
+   */
+  refreshPurchases: (options?: { skipIfFresh?: boolean }) => Promise<ActionResult>
 }
 
 export interface AppState extends AppBootstrapState, AuthState, SyncState {}

@@ -236,7 +236,7 @@ Aturan yang mengikat proses penerimaan barang (penjelasan rinci ada di PRD, bagi
 - Pembuatan atau perubahan PO.
 - Proses persetujuan dokumen penerimaan (`APPROVED`/`CHECKED`) — tetap di sistem administrasi.
 - Perubahan struktur database sistem administrasi.
-- Filter penerimaan berdasarkan lokasi (direncanakan fase berikutnya).
+- Penentuan izin lokasi dilakukan di sistem administrasi (`segment_user`); aplikasi ini hanya membaca izin tersebut untuk membatasi daftar PO dan penerimaan barang per user.
 - Perubahan sistem keamanan password sistem administrasi (password plain text yang ada saat ini dibiarkan; mitigasi hanya di sisi aplikasi/device).
 - Pemberitahuan real-time (push) ke device — deteksi perubahan kredensial dilakukan pada sinkronisasi berikutnya.
 

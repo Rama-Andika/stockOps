@@ -56,7 +56,6 @@ Hal-hal berikut **tidak termasuk** dalam aplikasi ini:
 - **Tidak ada fitur membuat atau mengedit PO.**
 - **Tidak ada proses `APPROVED` / `CHECKED`** untuk dokumen penerimaan — proses tersebut dilakukan di website admin yang sudah ada. Aplikasi ini hanya membuat dokumen berstatus `DRAFT`.
 - **Tidak mengubah struktur (schema) database admin** — hanya membaca dan menulis tabel yang sudah ada.
-- **Filter penerimaan per lokasi belum dibuat** — untuk saat ini semua PO `CHECKED` ditarik tanpa melihat lokasi. Fitur ini direncanakan menyusul.
 - **Tidak mengubah kebiasaan penyimpanan password di sistem admin** (catatan: password saat ini disimpan plain text di sistem legacy; risikonya dicatat di bagian Risiko).
 
 ---
@@ -206,11 +205,12 @@ Setiap kebutuhan fungsional diberi ID `FR-<fitur>.<nomor>` dan ditulis dalam ben
 - Penyegaran tidak mengganggu sesi penerimaan yang sedang berjalan.
 
 #### FR-2.4 — Cakupan data
-**Cerita pengguna:** Sebagai operator gudang, saya ingin melihat semua PO yang siap dikerjakan, sehingga saya tidak melewatkan pesanan.
+**Cerita pengguna:** Sebagai operator gudang, saya hanya ingin menerima data PO dari lokasi yang diizinkan, sehingga daftar kerja di perangkat tetap relevan.
 
 **Kriteria penerimaan:**
-- Semua PO `CHECKED` ditarik **tanpa filter lokasi** (untuk fase ini).
-- Filter per lokasi akan ditambahkan di fase berikutnya (lihat Non-Tujuan).
+- Server mengirim PO `CHECKED` (dan item-nya) dari **gabungan lokasi** seluruh user ter-cache yang kredensialnya masih valid di perangkat.
+- Daftar lokasi per user disegarkan saat login online dan di setiap sinkronisasi; jika cakupan berubah, daftar PO diperbarui otomatis.
+- Data master (barang, satuan, vendor, konversi, dan daftar lokasi `Lokasi`) ditarik utuh tanpa dibatasi lokasi.
 
 ---
 
@@ -238,6 +238,16 @@ Setiap kebutuhan fungsional diberi ID `FR-<fitur>.<nomor>` dan ditulis dalam ben
 **Kriteria penerimaan:**
 - Dari detail PO, tersedia tombol "Mulai Penerimaan".
 - Sesi baru otomatis merujuk ke PO tersebut (vendor, lokasi, tanggal, dsb. mengikuti PO).
+
+#### FR-3.4 — Akses lokasi per user
+**Cerita pengguna:** Sebagai operator gudang, saya hanya boleh melihat dan menerima PO dari lokasi gudang yang diizinkan bagi akun saya, baik saat online maupun offline.
+
+**Kriteria penerimaan:**
+- Operator hanya melihat daftar PO, detail PO, pencarian "PO lain yang memuat barang ini", dan sesi milik rekan yang berada pada lokasi yang diizinkan baginya (berlaku juga saat offline).
+- User tanpa baris akses tetap dapat login, tetapi daftar PO tampil kosong dengan penjelasan khusus dan tombol sinkron.
+- Sesi `RUNNING` yang pemiliknya kehilangan akses berubah menjadi baca-saja dengan banner peringatan dan tombol buang khusus pemilik. Bila perangkat belum pernah mengunduh daftar lokasi user itu (misalnya tepat setelah pembaruan aplikasi saat offline), sesi tidak dikunci; keputusannya baru diambil saat sinkronisasi.
+- Pesan pada daftar PO yang kosong membedakan "daftar lokasi belum diunduh ke perangkat" dari "akun belum punya akses lokasi".
+- Server menolak sesi push dari user yang tidak berhak pada lokasi PO dengan kode sementara `LOCATION_FORBIDDEN`; sesi tetap `FAILED` beserta barisnya dan terkirim otomatis setelah akses dikembalikan.
 
 ---
 
@@ -490,13 +500,14 @@ komentar di kode tidak menyebut ID aturan, melainkan menjelaskan aturannya sendi
 | BR-10 | Login offline maksimal **7 hari** sejak login online terakhir; setelah itu wajib login online. | `src/features/auth/offline-auth.ts`, `src/server/env.ts` (`sessionTtlDays`) |
 | BR-11 | User **boleh login dari device mana pun**; tidak ada penguncian akun ke device. | `src/data/local-db.ts` (`LocalCredential`, kunci per device+user), `src/data/local-repo.ts` |
 | BR-12 | Seluruh kolom `bigint` ditangani sebagai **string/BigInt**, bukan number JavaScript, untuk mencegah hilangnya presisi (ID berukuran lebih dari 2^53). | `src/core/identity/ids.ts`, `src/core/contracts/schemas.ts` (`bigintString`), `src/server/db/client.ts` (`bigNumberStrings`), `src/server/db/schema.ts` |
-| BR-13 | Untuk fase ini, semua PO `CHECKED` ditarik **tanpa filter lokasi**. Filter per lokasi menyusul. | `src/server/services/pull-service.ts`, `src/server/functions/data.ts` |
+| BR-13 | Operator hanya boleh melihat dan menerima PO dari lokasi yang diizinkan pada `segment_user` (di-JOIN lewat `segment_detail` ke segmen bernama `Lokasi` dengan `count = 1`; `segment_detail.location_id` adalah sumber kebenaran; `status`, `level`, dan segmen lain diabaikan). User tanpa baris akses bersifat fail-closed (daftar PO kosong). Pull server mengirim gabungan lokasi user ter-cache yang valid; perangkat menyaring per user yang login; server menolak push di luar akses dengan kode `LOCATION_FORBIDDEN`. | `src/server/services/location-access.ts`, `src/server/services/pull-service.ts` (`resolvePullScope`, `pullChunk`), `src/server/services/sync-service.ts` (`planSession`), `src/data/local-repo.ts` (`getUserLocationIds`) |
 | BR-14 | Barang yang di-scan harus merupakan bagian dari PO yang sedang dikerjakan. Barang di luar PO ditolak dengan peringatan. | `src/features/receiving/scanning.ts` (`resolveScan`), `src/server/services/sync-service.ts` (langkah 3) |
 | BR-15 | Sesi yang sudah tersinkron menjadi **read-only** di device. | `src/data/local-repo.ts` (`markSynced`), `src/features/receiving/logic/session-owner.ts` (`canEditSession`) |
 | BR-16 | Data master & PO diunduh **penuh** saat login pertama + tombol unduh ulang manual. Tidak menggunakan sinkronisasi inkremental berbasis kolom `last_update`. | `src/features/sync/engine.ts` (`pullAllData`), `src/core/contracts/constants.ts` (`MASTER_DATA_STALE_HOURS`) |
 | BR-17 | Skema ID sistem admin tetap dihormati: aplikasi PDT menggunakan **index aplikasi (appIdx) tersendiri** yang direservasi khusus agar ID tidak bertabrakan dengan ID buatan website admin. | `src/core/identity/ids.ts`, `src/server/env.ts` (`assertDistinctAppIdx`) |
 | BR-18 | Aplikasi **tidak mengubah schema database admin**; hanya membaca dan menulis tabel yang sudah ada. | `src/server/db/schema.ts` (mirror DDL, tanpa migrasi), `src/core/receiving/memo.ts` (state menumpang kolom teks) |
 | BR-19 | Perubahan `login_id` atau `password` pada `sysuser` wajib dicabut dari semua device pada **kesempatan sinkronisasi berikutnya**. Deteksi dilakukan dengan membandingkan `login_id` dan fingerprint password (HMAC dengan kunci rahasia di server, bukan password plaintext) di sisi server; pencabutan berlaku untuk **semua user yang ter-cache** di tiap device. Aturan ini melengkapi BR-10: BR-10 = batas maksimum offline, BR-19 = pencabutan lebih cepat begitu device online. | `src/server/crypto/credentials.ts`, `src/server/services/auth-service.ts` (`checkCredentialRevocations`), `src/data/local-repo.ts` (`removeCredentialsForUsers`) |
+| BR-20 | Sesi yang ditolak server karena tidak punya akses lokasi (`LOCATION_FORBIDDEN`) **bukan** penolakan permanen: sesi tetap `FAILED` dengan baris scan utuh, ditempatkan di urutan paling belakang antrean kirim, dilewati auto-sync selama jeda 15 menit (sync manual mengabaikan jeda), dan hanya pemilik sesi yang boleh membuangnya dari perangkat. | `src/core/contracts/constants.ts` (`LOCATION_FORBIDDEN_CODE`, `ACCESS_RETRY_BACKOFF_MS`), `src/data/local-repo.ts` (`outboxSessions`, `markFailed`), `src/features/receiving/cockpit/session-cockpit.tsx` |
 
 ---
 
@@ -620,6 +631,8 @@ Kamus satuan (`uom_id` → nama satuan).
 | Sesi penerimaan | Dokumen `DRAFT` lokal dengan **UUID sementara**, belum punya `receive_id`/`number` resmi. |
 | Outbox | Antrian sesi yang menunggu dikirim ke server + status pengiriman. |
 | Kredensial offline | Per (device, user): hash password dengan salt lokal + fingerprint password (untuk deteksi perubahan, lihat BR-19) + waktu kedaluwarsa (7 hari). |
+| `locations` | Daftar nama lokasi dari segmen `Lokasi` (`locationId`, `name`, `updatedAt`) untuk ditampilkan pada kartu PO. |
+| `userLocations` | Pemetaan lokasi yang boleh dikerjakan tiap user ter-cache (`[userId+locationId]`), diperbarui saat login online dan tiap sync. |
 
 ### 12.11 Rumus Finansial Dokumen Penerimaan
 
@@ -661,6 +674,16 @@ di sistem admin:
 Baris riwayat ikut dibatalkan (rollback) bila transaksi gagal, dan tidak diduplikasi pada
 pengiriman ulang (idempoten).
 
+### 12.13 `segment`, `segment_detail`, `segment_user` (dibaca saja)
+
+Sumber izin akses lokasi per user dari sistem admin. Aplikasi hanya membaca:
+
+| Tabel & Kolom Penting | Keterangan |
+| --- | --- |
+| `segment` (`segment_id`, `name`, `count`) | Dipilih hanya baris dengan `name = 'Lokasi'` dan `count = 1` (ID segmen berbeda antar tenant). |
+| `segment_detail` (`segment_detail_id`, `segment_id`, `name`, `location_id`) | Sumber kebenaran `location_id` dan nama lokasi (`location_id` 0/NULL diabaikan; `status` dan `level` tidak dipakai). |
+| `segment_user` (`segment_user_id`, `user_id`, `segment_detail_id`, `location_id`) | Menentukan detail lokasi yang diizinkan bagi `user_id`; segmen lain (mis. Business Type) diabaikan. |
+
 ---
 
 ## 13. Skenario Contoh
@@ -699,7 +722,7 @@ pengiriman ulang (idempoten).
 | 2 | Sistem admin production berjalan **satu instance Java** dengan `APP_ID_INDEX = 1`; aplikasi PDT direservasi `appIdx = 2`. | **Diasumsikan benar** — perlu didokumentasikan resmi oleh tim admin. |
 | 3 | Barang yang di-scan tapi bukan bagian dari PO **ditolak** (tidak boleh menambah barang bebas di luar PO). | **Perlu konfirmasi client.** |
 | 4 | Toleransi over-receive untuk barang timbangan (`weighing_item`) belum ada; dapat diusulkan di fase berikutnya. | Keputusan disengaja untuk fase ini. |
-| 5 | Filter per lokasi belum dibuat; semua PO `CHECKED` ditarik. | Keputusan disengaja untuk fase ini. |
+| 5 | Daftar lokasi yang diizinkan per user disegarkan saat login online dan di setiap sync, sehingga data akses di perangkat bisa setua masa berlaku kredensial offline (`SESSION_TTL_DAYS`). | Keputusan desain sesuai BR-10 & BR-13. |
 | 6 | Konvensi penandaan over-receive memakai kolom `memo`/`note` (karena schema tidak boleh diubah sementara). | **Perlu disepakati format konvensinya dengan tim admin.** |
 | 7 | Password di `sysuser` masih plain text (legacy). Aplikasi tidak mengubah sistem admin; mitigasi keamanan di sisi device saja (hash lokal + 7 hari). | **Risiko diterima, perlu persetujuan client.** |
 
@@ -744,6 +767,7 @@ Produk dianggap selesai bila semua terpenuhi:
 | 1.3 | 7 Oktober 2026 | Menambahkan FR-8.3: layar diagnostik + ekspor CSV lokal, dengan ring buffer 2000 entri. Cakupan log dibatasi pada kejadian jaringan dan teknis; jejak kredensial dan aksi operator sengaja tidak dicatat, dan barcode tidak pernah masuk ke log. |
 | 1.4 | 25 November 2026 | Menambahkan FR-8.4: log server terstruktur dengan request id yang tercatat juga di device, rujukan kode pada error server, laporan error browser ke log server, dan penerapan lewat Docker. |
 | 1.5 | 2 Desember 2026 | Menambahkan NF-11 dan NF-12: beban dan skala sinkron (antrean sesi, pencarian sesi satu kali per push, indeks yang disediakan lewat berkas SQL untuk DBA) dan ketahanan login (jeda bertahap per ID). |
+| 1.6 | 2 Desember 2026 | Akses lokasi per user: menambahkan FR-3.4, menulis ulang BR-13 dan menambahkan BR-20, serta mendokumentasikan tabel `segment*`, `locations`, dan `userLocations`. |
 
 
 ---
@@ -759,6 +783,7 @@ Konvensinya ada di `CLAUDE.md`, bagian "What this is".
 | FR-1.x — Autentikasi (login online/offline, batas 7 hari, logout, pencabutan) | `src/server/services/auth-service.ts`, `src/server/crypto/credentials.ts`, `src/features/auth/offline-auth.ts`, `src/app/store/auth-slice.ts`, `src/features/auth/login-form.tsx` |
 | FR-2.x — Unduh & segarkan data (penuh, chunking, daftar PO) | `src/server/services/pull-service.ts`, `src/features/sync/engine.ts` (`pullAllData`, `refreshPurchases`), `src/data/local-repo.ts` (`replaceMasterData`, `replacePurchases`) |
 | FR-3.x — Daftar PO, detail, mulai penerimaan | `src/features/purchase-orders/po-list.tsx`, `src/features/purchase-orders/po-detail.tsx`, `src/data/local-repo.ts` (`getPurchaseProgress`), `src/core/receiving/over-receive.ts` (`progressOf`) |
+| FR-3.4 — Akses lokasi per user | `src/core/access/location-ids.ts`, `src/server/services/location-access.ts`, `src/server/services/pull-service.ts` (`resolvePullScope`, `pullChunk`), `src/server/services/auth-service.ts` (`checkCredentialsWithAccess`), `src/server/services/sync-service.ts` (`planSession`), `src/data/local-repo.ts` (`getUserLocationIds`, `outboxSessions`), `src/features/sync/engine.ts` (`refreshAccess`), `src/features/receiving/cockpit/session-cockpit.tsx` |
 | FR-4.x — Sesi penerimaan: scan, qty, jeda, finalisasi | `src/features/receiving/scanning.ts`, `src/data/local-repo.ts`, `src/features/receiving/cockpit/session-cockpit.tsx`, `src/features/receiving/cockpit/item-picker.tsx`, `src/features/receiving/session/vendor-doc-card.tsx` |
 | FR-5.x — Sinkronisasi (FIFO, idempotensi, penomoran, kegagalan, transaksi) | `src/features/sync/engine.ts` (`syncOutbox`), `src/server/services/sync-service.ts`, `src/core/receiving/memo.ts`, `src/core/identity/doc-number.ts`, `src/core/identity/ids.ts` |
 | FR-6.x — Over-receive: hitung, tandai, tampilkan, worklist admin | `src/core/receiving/over-receive.ts`, `src/core/receiving/memo.ts`, `src/server/services/sync-service.ts` (`overReceiveWorklist`), `src/features/receiving/over-receive/over-receive-worklist.tsx` |

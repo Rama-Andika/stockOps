@@ -39,7 +39,7 @@ async function seedLocal(target: LocalRepository): Promise<void> {
       status: 'CHECKED',
       vendorId: 'V1',
       vendorName: 'Vendor A',
-      locationId: 'L1',
+      locationId: '101',
       userId: '1200001',
       companyId: '0',
       purchDate: '2025-10-25 00:00:00',
@@ -86,6 +86,7 @@ beforeEach(async () => {
   db = new StockOpsDb(`stockops_bulk_${Math.random().toString(36).slice(2)}`)
   repo = new LocalRepository(db)
   await seedLocal(repo)
+  await repo.setUserLocations('U1', ['101'])
 })
 
 afterEach(async () => {
@@ -96,7 +97,7 @@ afterEach(async () => {
 describe('LocalRepository: no read per line', () => {
   describe('getPurchaseDetail', () => {
     it('gives every line its master data, and undefined for an item the device does not have', async () => {
-      const detail = await repo.getPurchaseDetail('P1')
+      const detail = await repo.getPurchaseDetail('P1', 'U1')
 
       expect(detail.items.map((line) => [line.purchaseItemId, line.item?.itemMasterId])).toEqual([
         ['PI1', 'I1'],
@@ -114,7 +115,7 @@ describe('LocalRepository: no read per line', () => {
         qty: 3,
       })
 
-      const detail = await repo.getPurchaseDetail('P1')
+      const detail = await repo.getPurchaseDetail('P1', 'U1')
       const pi1 = detail.items.find((line) => line.purchaseItemId === 'PI1')
 
       expect(pi1?.serverReceivedQty).toBe(4)
@@ -127,7 +128,7 @@ describe('LocalRepository: no read per line', () => {
       const readLines = vi.spyOn(repo, 'getPurchaseItems')
       const readOneMaster = vi.spyOn(repo, 'getItemMaster')
 
-      await repo.getPurchaseDetail('P1')
+      await repo.getPurchaseDetail('P1', 'U1')
 
       expect(readLines).toHaveBeenCalledTimes(1)
       expect(readOneMaster).not.toHaveBeenCalled()

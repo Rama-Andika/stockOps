@@ -42,6 +42,8 @@ npm run dev            # http://localhost:3000 (--host; hanya http, TLS_* tidak 
 
 Login demo: **`pdt` / `pdt123`** (online pertama; setelah itu bisa login offline s/d 7 hari).
 
+> **Catatan akses lokasi:** tiap user harus memiliki baris izin di `segment_user` (segmen `Lokasi`, `count = 1`) untuk lokasi yang boleh dikerjakan (`npm run db:seed` sudah membuatnya untuk user `pdt`). User tanpa baris akses tetap bisa login, tetapi daftar PO-nya kosong.
+
 Barang untuk di-scan (barcode demo):
 - `22001771` → SISIR ANAK SAILIYA — PO 10 KARTON (1 KARTON = 12 PCS)
 - `22001773` → SISIR CARAVAN SET 4 — PO 5 PACK (1 PACK = 6 PCS)
@@ -107,7 +109,7 @@ Prinsip yang dijaga: **server adalah sumber kebenaran** (P-2), **idempoten** (P-
 
 ### 3.2 Aturan yang diimplementasikan
 
-- **Hanya PO `CHECKED`** yang ditarik & diproses (BR-1, BR-13 tanpa filter lokasi).
+- **Hanya PO `CHECKED` pada lokasi yang diizinkan** yang ditarik & diproses (BR-1, BR-13). Server mengirim gabungan lokasi user ter-cache yang masih valid; perangkat menyaring daftar PO dan penerimaan per user yang sedang login. Sesi dari user tanpa akses lokasi PO ditolak sementara (`LOCATION_FORBIDDEN`) hingga akses dikembalikan.
 - **PDT hanya membuat `DRAFT`** (BR-2).
 - **Satu sesi = satu `pos_receive`** (BR-3); satu PO boleh banyak sesi/device (BR-4).
 - **qty diinput dalam satuan PO**; `qty_purchase` disimpan = `conv_qty` vendor-item dan
@@ -515,7 +517,6 @@ output tidak dirotasi oleh aplikasi.
 
 - Target perangkat (varian GMS/non-GMS, versi Android) masih perlu dikonfirmasi.
 - Toleransi over-receive untuk barang timbangan belum ada (sesuai keputusan fase ini).
-- Filter penerimaan per lokasi belum ada (BR-13).
 - Pengesahan/persetujuan over-receive dilakukan di website admin (di luar aplikasi ini);
   aplikasi hanya menandai dan menyediakan `overReceiveWorklist` untuk verifikasi.
 - Otorisasi bersifat per **perangkat**: `userId` di payload sesi belum dicocokkan dengan kredensial yang

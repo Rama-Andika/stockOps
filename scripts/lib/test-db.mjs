@@ -24,6 +24,9 @@ export const CLONED_TABLES = [
   'vendor',
   'pos_vendor_item',
   'sysuser',
+  'segment',
+  'segment_detail',
+  'segment_user',
 ]
 
 export function resolveDbConfig() {

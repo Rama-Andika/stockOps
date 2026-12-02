@@ -6,7 +6,16 @@ import { pullChunk } from '~/server/services/pull-service'
 import { computeFingerprint } from '~/server/crypto/credentials'
 import { minIdForApp, maxIdForApp, type IdGenerator } from '~/core/identity/ids'
 import type { PushInput, ReceiveSessionInput } from '~/core/contracts/schemas'
-import { CREDENTIALS, FIXTURE, countRows, makeSessionPayload, queryRows, seedAll } from './helpers'
+import {
+  ALL_TEST_SCOPE,
+  CREDENTIALS,
+  FIXTURE,
+  countRows,
+  grantLocations,
+  makeSessionPayload,
+  queryRows,
+  seedAll,
+} from './helpers'
 
 const NOW = () => new Date('2025-10-26T00:00:00')
 
@@ -417,7 +426,7 @@ describe('sync-service: push, nomor dokumen, namespace ID', () => {
 
     it('receivedQty pada pull ikut bertambah setelah sinkronisasi', async () => {
       await syncPush(pushInput([session()]), { now: NOW })
-      const pulled = await pullChunk('purchaseItems', 0, 100)
+      const pulled = await pullChunk('purchaseItems', 0, 100, ALL_TEST_SCOPE)
       const row = pulled.rows.find((r) => r.purchaseItemId === FIXTURE.purchaseItem.PI1)
       expect(Number(row?.receivedQty)).toBe(6)
     })
@@ -756,6 +765,109 @@ describe('sync-service: push, nomor dokumen, namespace ID', () => {
       await syncPush(pushInput([session({ receiveDate: '2020-01-01 00:00:00' })]), { now: NOW })
       const headers = await queryRows<Record<string, string>>(sql`SELECT date FROM pos_receive`)
       expect(String(headers[0]?.date)).toContain('2025-10-26')
+    })
+  })
+
+  describe('akses lokasi', () => {
+    it('menolak sesi dengan LOCATION_FORBIDDEN bila user tidak punya akses ke lokasi PO', async () => {
+      await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L2])
+      const result = await syncPush(pushInput([session()]), { now: NOW })
+      expect(result.results[0]?.status).toBe('FAILED')
+      expect(result.results[0]?.code).toBe('LOCATION_FORBIDDEN')
+      expect(await countRows('pos_receive')).toBe(0)
+    })
+
+    it('dapat dikirim ulang dan berhasil setelah akses dikembalikan', async () => {
+      await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L2])
+      const rejected = await syncPush(pushInput([session()]), { now: NOW })
+      expect(rejected.results[0]?.code).toBe('LOCATION_FORBIDDEN')
+
+      await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1, FIXTURE.location.L2])
+      const retried = await syncPush(pushInput([session()]), { now: NOW })
+      expect(retried.results[0]?.status).toBe('SYNCED')
+      expect(retried.results[0]?.code).toBe('OK')
+      expect(await countRows('pos_receive')).toBe(1)
+    })
+
+    it('replay sesi yang sudah tersimpan tetap sukses walau akses sudah dicabut', async () => {
+      const first = await syncPush(pushInput([session()]), { now: NOW })
+      expect(first.results[0]?.status).toBe('SYNCED')
+
+      await grantLocations(FIXTURE.user.ACTIVE, [])
+      const replay = await syncPush(pushInput([session()]), { now: NOW })
+      expect(replay.results[0]?.status).toBe('SYNCED')
+      expect(replay.results[0]?.code).toBe('IDEMPOTENT_REPLAY')
+      expect(await countRows('pos_receive')).toBe(1)
+    })
+
+    it('menolak bila user hanya punya baris segmen Business Type di lokasi PO', async () => {
+      await grantLocations(FIXTURE.user.ACTIVE, [])
+      await getDb().execute(sql`
+        INSERT INTO segment_user (segment_user_id, user_id, segment_detail_id, location_id)
+        VALUES ('899002', ${FIXTURE.user.ACTIVE}, ${FIXTURE.segmentDetail.BT_L2}, ${FIXTURE.location.L2})
+      `)
+      const result = await syncPush(
+        pushInput([
+          session({
+            purchaseId: FIXTURE.purchase.CHECKED_OTHER_LOC,
+            items: [
+              {
+                clientLineId: 'bt-line-1',
+                purchaseItemId: FIXTURE.purchaseItem.PI_OTHER,
+                itemMasterId: FIXTURE.item.I1,
+                qty: 1,
+                uomPurchaseId: FIXTURE.uom.KARTON,
+                uomId: FIXTURE.uom.PCS,
+                convQty: 12,
+                convFound: true,
+              },
+            ],
+          }),
+        ]),
+        { now: NOW },
+      )
+      expect(result.results[0]?.status).toBe('FAILED')
+      expect(result.results[0]?.code).toBe('LOCATION_FORBIDDEN')
+    })
+
+    it('menolak PO tanpa lokasi (location_id = 0) walau user punya akses penuh', async () => {
+      await getDb().execute(sql`
+        UPDATE pos_purchase SET location_id = 0 WHERE purchase_id = ${FIXTURE.purchase.CHECKED}
+      `)
+      const result = await syncPush(pushInput([session()]), { now: NOW })
+      expect(result.results[0]?.status).toBe('FAILED')
+      expect(result.results[0]?.code).toBe('LOCATION_FORBIDDEN')
+    })
+
+    it('mendahulukan cek status PO (PURCHASE_NOT_CHECKED) sebelum cek akses lokasi', async () => {
+      await getDb().execute(sql`
+        UPDATE pos_purchase SET status = 'CLOSED' WHERE purchase_id = ${FIXTURE.purchase.CHECKED}
+      `)
+      await grantLocations(FIXTURE.user.ACTIVE, [])
+      const result = await syncPush(pushInput([session()]), { now: NOW })
+      expect(result.results[0]?.status).toBe('FAILED')
+      expect(result.results[0]?.code).toBe('PURCHASE_NOT_CHECKED')
+    })
+
+    it('tetap memproses sesi user lain yang berhak dalam satu push yang sama', async () => {
+      await grantLocations(FIXTURE.user.ACTIVE_2, [FIXTURE.location.L2])
+      const result = await syncPush(
+        pushInput([
+          session({
+            sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111',
+            userId: FIXTURE.user.ACTIVE,
+          }),
+          session({
+            sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222',
+            userId: FIXTURE.user.ACTIVE_2,
+          }),
+        ]),
+        { now: NOW },
+      )
+      expect(result.results).toHaveLength(2)
+      expect(result.results[0]?.status).toBe('SYNCED')
+      expect(result.results[1]?.status).toBe('FAILED')
+      expect(result.results[1]?.code).toBe('LOCATION_FORBIDDEN')
     })
   })
 })

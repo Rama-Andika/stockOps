@@ -40,6 +40,9 @@ export const loginResultSchema = z.discriminatedUnion('ok', [
     fingerprint: z.string(),
     serverTime: z.string(),
     sessionTtlDays: z.number().int().positive(),
+    // Locations this user may work in, sorted. Optional: a server older than this field omits it,
+    // and the device then keeps whatever list it already had.
+    locationIds: z.array(bigintString).optional(),
   }),
   z.object({
     ok: z.literal(false),
@@ -69,6 +72,11 @@ export const checkCredentialsResultSchema = z.object({
       reason: z.enum(['CHANGED', 'MISSING']),
     }),
   ),
+  // Per user whose credential is still valid: the locations they may work in. Optional for the
+  // same reason as `locationIds` above.
+  access: z
+    .array(z.object({ userId: bigintString, locationIds: z.array(bigintString) }))
+    .optional(),
 })
 
 export type CheckCredentialsResult = z.infer<typeof checkCredentialsResultSchema>
@@ -84,6 +92,7 @@ export const PULL_KINDS = [
   'units',
   'vendors',
   'vendorItems',
+  'locations',
 ] as const
 
 export type PullKind = (typeof PULL_KINDS)[number]
@@ -95,6 +104,8 @@ export const pullInputSchema = z.object({
   // Device authentication: fingerprints of every user cached on the device.
   credentials: z.array(credentialFingerprintSchema).max(500).default([]),
 })
+
+export type PullInput = z.infer<typeof pullInputSchema>
 
 export const purchaseRowSchema = z.object({
   purchaseId: bigintString,
@@ -147,6 +158,11 @@ export const vendorItemRowSchema = z.object({
   itemMasterId: bigintString,
   uomPurchase: bigintString,
   convQty: z.string(),
+})
+
+export const locationRowSchema = z.object({
+  locationId: bigintString,
+  name: z.string(),
 })
 
 export const pullCellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()])
@@ -242,6 +258,7 @@ export const syncSessionResultSchema = z.object({
       'VALIDATION',
       'SERVER_ERROR',
       'UNAUTHORIZED',
+      'LOCATION_FORBIDDEN',
     ])
     .optional(),
   message: z.string().nullish(),

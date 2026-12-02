@@ -39,11 +39,36 @@ function matchesFilter(progress: ProgressStatus, filter: PoFilter): boolean {
 export function PoList() {
   const [term, setTerm] = useState('')
   const [filter, setFilter] = useState<PoFilter>('ALL')
-  const summaries = useLive(() => localRepo.listPurchaseSummaries(), [], [])
+  const user = useAppStore((state) => state.user)
+  const summaries = useLive(
+    () => localRepo.listPurchaseSummaries(user?.userId ?? null),
+    [user?.userId],
+    [],
+  )
+  const locations = useLive(() => localRepo.listLocations(), [], [])
+  const locationNameById = useMemo(
+    () => new Map(locations.map((row) => [row.locationId, row.name])),
+    [locations],
+  )
+  // -1 = not read yet. 0 = this user has no location at all (or the device has not learned them).
+  const myLocationCount = useLive(
+    async () => (await localRepo.getUserLocationIds(user?.userId ?? null)).size,
+    [user?.userId],
+    -1,
+  )
+  // Whether the device has ever been told this user's locations. Without it an empty list is
+  // ambiguous: "the server gave this account none" and "this device has not asked yet" (right after
+  // an app update, offline) need different sentences. `true` while loading, so the first frame
+  // never claims the list is missing.
+  const locationsLearned = useLive(
+    () => localRepo.hasLearnedUserLocations(user?.userId ?? null),
+    [user?.userId],
+    true,
+  )
+  const sync = useAppStore((state) => state.sync)
   const online = useAppStore((state) => state.online)
   const pullProgress = useAppStore((state) => state.pullProgress)
   const downloadData = useAppStore((state) => state.downloadData)
-  const user = useAppStore((state) => state.user)
   const running = useLive(() => localRepo.runningSessions(), [], [])
   // `runningSessions()` is device-wide, and this banner is an invitation to press. It may only
   // ever point at a session this operator is allowed to continue — pressing a colleague's would
@@ -53,9 +78,23 @@ export function PoList() {
     [running, user?.userId],
   )
   const activeSession = myRunning[0]
+  // A colleague's session is only worth mentioning when its PO is one this operator can see.
+  const visiblePurchaseIds = useMemo(
+    () => new Set(summaries.map((row) => row.purchaseId)),
+    [summaries],
+  )
+  const visibleOtherRunning = useMemo(
+    () => otherRunning.filter((session) => visiblePurchaseIds.has(session.purchaseId)),
+    [otherRunning, visiblePurchaseIds],
+  )
 
   const handleDownload = async () => {
     const result = await downloadData()
+    toast(result.ok ? 'success' : 'danger', result.message)
+  }
+
+  const handleSyncAccess = async () => {
+    const result = await sync()
     toast(result.ok ? 'success' : 'danger', result.message)
   }
 
@@ -106,9 +145,9 @@ export function PoList() {
             {/* Separate line, separate wording: "mine, elsewhere" and "someone else's" are two
                 different facts, and one combined count would read as work this operator can
                 finish. */}
-            {otherRunning.length > 0 ? (
+            {visibleOtherRunning.length > 0 ? (
               <span className="block text-sm text-fg-subtle">
-                {otherRunning.length} sesi operator lain juga berjalan di perangkat ini.
+                {visibleOtherRunning.length} sesi operator lain juga berjalan di perangkat ini.
               </span>
             ) : null}
           </span>
@@ -120,10 +159,10 @@ export function PoList() {
           on this screen because this is where a new session starts: the qty of those sessions is
           already counted into the progress meters below, so an operator who does not know they
           exist will read those numbers as the server's. */}
-      {!activeSession && otherRunning.length > 0 ? (
+      {!activeSession && visibleOtherRunning.length > 0 ? (
         <p className="rounded-xl border border-line bg-surface/60 p-3 text-sm text-fg-muted">
-          {otherRunning.length} sesi operator lain masih berjalan di perangkat ini. Hanya pemiliknya
-          yang bisa melanjutkan — lihat di Penerimaan.
+          {visibleOtherRunning.length} sesi operator lain masih berjalan di perangkat ini. Hanya
+          pemiliknya yang bisa melanjutkan — lihat di Penerimaan.
         </p>
       ) : null}
 
@@ -154,7 +193,20 @@ export function PoList() {
         </div>
       </Card>
 
-      {summaries.length === 0 ? (
+      {summaries.length === 0 && myLocationCount === 0 ? (
+        <Card>
+          <EmptyState>
+            {locationsLearned
+              ? 'Akun ini belum punya akses lokasi. Hubungi admin untuk meminta akses, lalu sinkronkan.'
+              : 'Daftar lokasi akun ini belum diunduh ke perangkat. Sambungkan ke jaringan lalu sinkronkan.'}
+          </EmptyState>
+          <Button className="w-full" disabled={!online} onClick={() => void handleSyncAccess()}>
+            Sinkronkan sekarang
+          </Button>
+        </Card>
+      ) : null}
+
+      {summaries.length === 0 && myLocationCount !== 0 ? (
         <Card>
           <EmptyState>Belum ada data PO di perangkat ini.</EmptyState>
           <Button
@@ -211,7 +263,12 @@ export function PoList() {
               <Badge tone={toneFor(row.progress)}>{PROGRESS_LABEL[row.progress]}</Badge>
             </div>
             <p className="truncate leading-6 text-fg-muted">{row.vendorName}</p>
-            <p className="truncate text-sm leading-5 text-fg-subtle">{formatDate(row.purchDate)}</p>
+            <p className="truncate text-sm leading-5 text-fg-subtle">
+              {formatDate(row.purchDate)}
+              {locationNameById.get(row.locationId)
+                ? ` · ${locationNameById.get(row.locationId)}`
+                : ''}
+            </p>
 
             <div className="mt-3 h-9 overflow-hidden">
               <SegmentedProgress

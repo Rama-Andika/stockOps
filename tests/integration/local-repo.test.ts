@@ -53,7 +53,7 @@ async function seedLocal(target: LocalRepository): Promise<void> {
       status: 'CHECKED',
       vendorId: 'V1',
       vendorName: 'Vendor A',
-      locationId: 'L1',
+      locationId: '101',
       userId: '1200001',
       companyId: '0',
       purchDate: '2025-10-25 00:00:00',
@@ -615,7 +615,8 @@ describe('LocalRepository (Dexie)', () => {
       expect(progress.items.get('PI1')?.serverReceivedQty).toBe(4)
       expect(progress.items.get('PI1')?.totalReceivedQty).toBe(4)
 
-      const summaries = await repo.listPurchaseSummaries()
+      await repo.setUserLocations('U1', ['101'])
+      const summaries = await repo.listPurchaseSummaries('U1')
       const summary = summaries.find((row) => row.purchaseId === 'P1')
       expect(summary?.totalReceivedTotal).toBe(4)
       expect(summary?.serverReceivedTotal).toBe(4)
@@ -766,6 +767,61 @@ describe('LocalRepository (Dexie)', () => {
 
       expect(counts.get(withLines.sessionId)).toBe(2)
       expect(counts.has(empty.sessionId)).toBe(false)
+    })
+  })
+
+  describe('jeda coba ulang akses lokasi (backoff)', () => {
+    it('markFailed mengisi accessDeniedAt untuk LOCATION_FORBIDDEN dan menghapusnya pada kegagalan lain', async () => {
+      const s = await repo.createSession({ purchaseId: 'P1', userId: '1200001', deviceId: 'D1' })
+      await repo.markFailed(s.sessionId, 'ditolak', 'LOCATION_FORBIDDEN')
+      const denied = await repo.getSession(s.sessionId)
+      expect(denied?.failureCode).toBe('LOCATION_FORBIDDEN')
+      expect(denied?.accessDeniedAt).toBeTruthy()
+
+      await repo.markFailed(s.sessionId, 'server error', 'SERVER_ERROR')
+      const cleared = await repo.getSession(s.sessionId)
+      expect(cleared?.failureCode).toBe('SERVER_ERROR')
+      expect(cleared?.accessDeniedAt).toBeUndefined()
+    })
+
+    it('outboxSessions mengurutkan sesi tertolak akses paling belakang walau sequence lebih kecil', async () => {
+      const s1 = await repo.createSession({ purchaseId: 'P1', userId: '1200001', deviceId: 'D1' })
+      const s2 = await repo.createSession({ purchaseId: 'P1', userId: '1200001', deviceId: 'D1' })
+      await repo.finalizeSession(s1.sessionId, {
+        invoiceNumber: 'INV-1',
+        doNumber: 'DO-1',
+        receiveDate: '2026-10-06 10:00:00',
+      })
+      await repo.finalizeSession(s2.sessionId, {
+        invoiceNumber: 'INV-2',
+        doNumber: 'DO-2',
+        receiveDate: '2026-10-06 10:00:00',
+      })
+      await repo.markFailed(s1.sessionId, 'ditolak', 'LOCATION_FORBIDDEN')
+
+      const outbox = await repo.outboxSessions()
+      expect(outbox.map((s) => s.sessionId)).toEqual([s2.sessionId, s1.sessionId])
+    })
+
+    it('outboxSessions dengan respectAccessBackoff melewati sesi dalam jeda 15 menit dan sync manual tetap mengirimnya', async () => {
+      const s = await repo.createSession({ purchaseId: 'P1', userId: '1200001', deviceId: 'D1' })
+      await repo.markFailed(s.sessionId, 'ditolak', 'LOCATION_FORBIDDEN')
+      const stored = await repo.getSession(s.sessionId)
+      const deniedAtMs = Date.parse(stored!.accessDeniedAt!)
+
+      expect(
+        await repo.outboxSessions({ respectAccessBackoff: true, now: deniedAtMs + 10 * 60_000 }),
+      ).toHaveLength(0)
+      expect(
+        await repo.outboxSessions({ respectAccessBackoff: true, now: deniedAtMs + 16 * 60_000 }),
+      ).toHaveLength(1)
+      expect(await repo.outboxSessions()).toHaveLength(1)
+    })
+
+    it('kegagalan biasa (SERVER_ERROR) tidak terkena jeda backoff', async () => {
+      const s = await repo.createSession({ purchaseId: 'P1', userId: '1200001', deviceId: 'D1' })
+      await repo.markFailed(s.sessionId, 'err', 'SERVER_ERROR')
+      expect(await repo.outboxSessions({ respectAccessBackoff: true })).toHaveLength(1)
     })
   })
 })

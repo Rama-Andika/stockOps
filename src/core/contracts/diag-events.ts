@@ -47,6 +47,8 @@ export const DIAG_EVENT = {
   REFRESH_PO_FAILED: 'REFRESH_PO_FAILED',
   /** The automatic refresh after a sync failed; `purchasesStale` is now raised. */
   REFRESH_PO_RETRY_PENDING: 'REFRESH_PO_RETRY_PENDING',
+  /** The device could not refresh which locations its users may work in; the next sync retries. */
+  ACCESS_REFRESH_FAILED: 'ACCESS_REFRESH_FAILED',
   /** A new service worker reached `waiting`: a new version is installed but not yet active. */
   SW_UPDATE_READY: 'SW_UPDATE_READY',
   /** An uncaught error reached `window.onerror`. */
