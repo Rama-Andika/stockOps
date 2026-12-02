@@ -15,6 +15,10 @@ export type LogFields = {
   kind?: string
   sessionId?: string
   deviceId?: string
+  /** The login ID in normalized form (lower case, no accents), never the password */
+  loginId?: string
+  /** Failed login attempts counted so far for one login ID */
+  attempts?: number
   /** Number of sessions in a push */
   sessions?: number
   /** How long a push took from start to answer, in milliseconds */

@@ -5,6 +5,11 @@ import { computeFingerprint, safeEqual, verifyLegacyPassword } from '~/server/cr
 import { serverEnv } from '~/server/env'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
+import {
+  createLoginThrottle,
+  normalizeLoginKey,
+  type LoginThrottle,
+} from '~/server/services/login-throttle'
 import type {
   CheckCredentialsResult,
   CredentialFingerprint,
@@ -12,6 +17,9 @@ import type {
 } from '~/core/contracts/schemas'
 
 const log = createLogger('auth')
+
+/** One count of failed logins per process. A test that wants the real behavior passes its own. */
+const defaultLoginThrottle = createLoginThrottle({ enabled: !process.env.VITEST })
 
 export interface LoginInput {
   loginId: string
@@ -26,7 +34,21 @@ export interface LoginInput {
  * Required the first time a user signs in on a device: the fingerprint returned here is what
  * the device caches to allow offline logins afterwards.
  */
-export async function loginOnline(input: LoginInput, dbOverride?: Database): Promise<LoginResult> {
+export async function loginOnline(
+  input: LoginInput,
+  dbOverride?: Database,
+  throttle: LoginThrottle = defaultLoginThrottle,
+): Promise<LoginResult> {
+  // Before the database is touched: a refused attempt must cost the server (almost) nothing.
+  const verdict = throttle.check(input.loginId)
+  if (!verdict.allowed) {
+    return {
+      ok: false,
+      code: 'RATE_LIMITED',
+      message: `Terlalu banyak percobaan. Coba lagi dalam ${verdict.retryAfterSeconds} detik.`,
+    }
+  }
+
   try {
     // Resolved inside the try: a failing pool (e.g. rejected production config) must be
     // answered with the generic message below, not thrown raw to the client.
@@ -46,12 +68,22 @@ export async function loginOnline(input: LoginInput, dbOverride?: Database): Pro
     const match = candidates.find((row) => verifyLegacyPassword(input.password, row.password))
 
     if (!match) {
+      const { failures, delaySeconds } = throttle.recordFailure(input.loginId)
+      // Logged only once the count starts to cost time, so one line per allowed attempt at most.
+      if (delaySeconds > 0) {
+        log.warn(
+          { loginId: normalizeLoginKey(input.loginId), code: 'RATE_LIMITED', attempts: failures },
+          'login gagal berulang, percobaan berikutnya ditunda',
+        )
+      }
       return {
         ok: false,
         code: 'INVALID_CREDENTIALS',
         message: 'ID atau password salah.',
       }
     }
+
+    throttle.recordSuccess(input.loginId)
 
     return {
       ok: true,

@@ -43,7 +43,7 @@ export const loginResultSchema = z.discriminatedUnion('ok', [
   }),
   z.object({
     ok: z.literal(false),
-    code: z.enum(['INVALID_CREDENTIALS', 'SERVER_ERROR']),
+    code: z.enum(['INVALID_CREDENTIALS', 'SERVER_ERROR', 'RATE_LIMITED']),
     message: z.string(),
   }),
 ])
