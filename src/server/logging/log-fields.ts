@@ -17,6 +17,10 @@ export type LogFields = {
   deviceId?: string
   /** Number of sessions in a push */
   sessions?: number
+  /** How long a push took from start to answer, in milliseconds */
+  durationMs?: number
+  /** How long the sessions of a push stood in the queue before they could start, in milliseconds */
+  waitedMs?: number
   synced?: number
   failed?: number
   /** The result code of one session, for example "PURCHASE_NOT_FOUND" */

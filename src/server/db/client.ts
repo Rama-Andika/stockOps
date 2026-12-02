@@ -16,6 +16,15 @@ let poolInstance: mysql.Pool | undefined
 let dbInstance: Database | undefined
 
 /**
+ * Connections in the pool. A receiving session pins THREE of them while it runs (two named locks
+ * and the transaction, see CONNECTIONS_PER_SESSION in src/server/services/sync-service.ts), and
+ * only SYNC_MAX_CONCURRENT_SESSIONS sessions run at once, so pushes use at most 9. The remaining
+ * 6 are for downloads and logins, which need one connection for a moment. One MariaDB server may
+ * serve several tenants, each with its own pool, so keep max_connections above tenants x this.
+ */
+export const DB_POOL_LIMIT = 15
+
+/**
  * The MySQL pool. `supportBigNumbers` + `bigNumberStrings` are MANDATORY: without them the
  * driver hands back BIGINT ids as JavaScript numbers, which silently rounds away their last
  * digits. The corruption is invisible at the call site — the id simply stops matching any row.
@@ -28,7 +37,7 @@ export function createMysqlPool(database: string = serverEnv.database): mysql.Po
     password: serverEnv.password,
     database,
     waitForConnections: true,
-    connectionLimit: 10,
+    connectionLimit: DB_POOL_LIMIT,
     queueLimit: 0,
     supportBigNumbers: true,
     bigNumberStrings: true,

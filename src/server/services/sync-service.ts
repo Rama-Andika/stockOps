@@ -1,6 +1,7 @@
 import { and, eq, gte, inArray, like, lte, sql } from 'drizzle-orm'
 import { getDb, withNamedLock, type Database } from '~/server/db/client'
 import { invalidateCache } from '~/server/db/cache'
+import { createLimiter } from '~/server/db/limiter'
 import { rowsOf } from '~/server/db/rows'
 import {
   documentHistory,
@@ -44,6 +45,24 @@ import type {
 } from '~/core/contracts/schemas'
 
 const log = createLogger('sync')
+
+/**
+ * Database connections one running session holds at the same time: the session lock, the
+ * document-number lock, and the transaction. Each named lock keeps its own connection, because
+ * GET_LOCK belongs to the connection that took it.
+ */
+export const CONNECTIONS_PER_SESSION = 3
+
+/**
+ * Sessions processed at the same moment in this process, across ALL pushes. The pool has
+ * DB_POOL_LIMIT connections (src/server/db/client.ts); with more sessions than it can serve, every
+ * connection ends up held by a session that waits for one more, and nothing moves until a lock
+ * times out (measured: 8 pushes at once took 20 seconds and half of them failed). Sessions beyond
+ * the limit wait in line, which is slower for them but never makes them fail.
+ */
+export const SYNC_MAX_CONCURRENT_SESSIONS = 3
+
+const sessionLimiter = createLimiter(SYNC_MAX_CONCURRENT_SESSIONS)
 
 type Row = Record<string, unknown>
 
@@ -595,6 +614,7 @@ async function processSession(
  * work must never be dropped on the strength of a server bug.
  */
 export async function syncPush(input: PushInput, options: SyncOptions = {}): Promise<PushResult> {
+  const startedAt = Date.now()
   const ctx = buildContext(options)
 
   // Revocation check first, for every credential cached on the device — not just the sender.
@@ -622,9 +642,12 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
   }
 
   const results: SyncSessionResult[] = []
+  let waitedMs = 0
   for (const session of input.sessions) {
     try {
-      const result = await processSession(ctx, session)
+      const ran = await sessionLimiter.run(() => processSession(ctx, session))
+      const result = ran.value
+      waitedMs += ran.waitedMs
       results.push(result)
       if (result.status === 'FAILED') {
         log.warn({ sessionId: session.sessionId, code: result.code }, 'sesi tidak diterima')
@@ -652,6 +675,8 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
       sessions: results.length,
       synced: results.length - notAccepted,
       failed: notAccepted,
+      durationMs: Date.now() - startedAt,
+      waitedMs,
     },
     'push selesai',
   )
