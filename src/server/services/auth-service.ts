@@ -49,6 +49,11 @@ export async function loginOnline(
     }
   }
 
+  // Counted now, in the same tick as the check above: attempts that arrive at the same moment
+  // would otherwise all pass the check before the first database answer is in. A success clears
+  // the count, a database failure takes it back (see the catch).
+  const counted = throttle.recordFailure(input.loginId)
+
   try {
     // Resolved inside the try: a failing pool (e.g. rejected production config) must be
     // answered with the generic message below, not thrown raw to the client.
@@ -68,11 +73,14 @@ export async function loginOnline(
     const match = candidates.find((row) => verifyLegacyPassword(input.password, row.password))
 
     if (!match) {
-      const { failures, delaySeconds } = throttle.recordFailure(input.loginId)
       // Logged only once the count starts to cost time, so one line per allowed attempt at most.
-      if (delaySeconds > 0) {
+      if (counted.delaySeconds > 0) {
         log.warn(
-          { loginId: normalizeLoginKey(input.loginId), code: 'RATE_LIMITED', attempts: failures },
+          {
+            loginId: normalizeLoginKey(input.loginId),
+            code: 'RATE_LIMITED',
+            attempts: counted.failures,
+          },
           'login gagal berulang, percobaan berikutnya ditunda',
         )
       }
@@ -100,6 +108,8 @@ export async function loginOnline(
       sessionTtlDays: serverEnv.sessionTtlDays,
     }
   } catch (error) {
+    // A broken database is not the user's mistake: take the attempt back.
+    throttle.forgive(input.loginId)
     // Internal details (SQL, host, driver) stay in the server log only.
     log.error({ err: error, fn: 'loginOnline' }, 'loginOnline gagal')
     return {

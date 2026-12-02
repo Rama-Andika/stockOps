@@ -104,6 +104,23 @@ describe('createLoginThrottle', () => {
     expect(throttle.recordFailure('budi')).toEqual({ failures: 1, delaySeconds: 0 })
   })
 
+  it('takes back one failure with forgive, and the wait that failure started', () => {
+    const { throttle } = setup()
+    for (let failure = 1; failure <= 4; failure += 1) throttle.recordFailure('budi')
+    expect(throttle.check('budi').allowed).toBe(false)
+    throttle.forgive('budi')
+    expect(throttle.check('budi')).toEqual({ allowed: true })
+    expect(throttle.recordFailure('budi')).toEqual({ failures: 4, delaySeconds: 1 })
+  })
+
+  it('forgets the ID completely when its only failure is forgiven, and ignores an unknown ID', () => {
+    const { throttle } = setup()
+    throttle.forgive('niemand')
+    throttle.recordFailure('budi')
+    throttle.forgive('budi')
+    expect(throttle.recordFailure('budi')).toEqual({ failures: 1, delaySeconds: 0 })
+  })
+
   it('forgets a count after 15 minutes without a failure', () => {
     const { throttle, advance } = setup()
     for (let failure = 1; failure <= 8; failure += 1) throttle.recordFailure('budi')

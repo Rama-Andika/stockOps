@@ -237,6 +237,8 @@ describe('perf probe', () => {
   it('prints how long a push and a download take on a big history', async () => {
     const problems = guard.perfGuardProblems({
       host: process.env.DB_HOST,
+      dbName: process.env.DB_NAME,
+      allowDb: process.env.PERF_ALLOW_DB,
       nodeEnv: process.env.NODE_ENV,
       appEnv: process.env.APP_ENV,
     }) as string[]

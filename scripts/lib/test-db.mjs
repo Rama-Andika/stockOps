@@ -87,7 +87,13 @@ export async function createTestSchema(options = {}) {
     // tests run against the same indexes as a tenant that has them.
     const indexSql = readFileSync(new URL('../sql/stockops-indexes.sql', import.meta.url), 'utf8')
     for (const statement of readSqlStatements(indexSql)) {
-      await connection.query(statement)
+      try {
+        await connection.query(statement)
+      } catch (error) {
+        // 1061 = duplicate key name: the cloned table already has the index, because the database
+        // it was cloned from got it from the DBA. That is the state this step wants.
+        if (error?.errno !== 1061) throw error
+      }
     }
 
     await connection.query('SET FOREIGN_KEY_CHECKS = 1')

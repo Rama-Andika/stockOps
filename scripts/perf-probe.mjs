@@ -5,8 +5,9 @@
 //   npm run perf:probe -- --clean            removes every row the probe made
 //
 // It reads .env only (the development database), never .env.production or .env.staging, and it
-// refuses to start unless the database is on this computer and the environment is not staging or
-// production (scripts/lib/perf-guard.mjs). The measuring itself is tests/perf/perf-probe.perf.ts,
+// refuses to start unless the database is on this computer, is named "demo" (another name needs
+// PERF_ALLOW_DB=<that name>, because an SSH tunnel to a real server also looks local) and the
+// environment is not staging or production (scripts/lib/perf-guard.mjs). The measuring itself is tests/perf/perf-probe.perf.ts,
 // run by Vitest with vitest.perf.config.ts. It needs the demo data first: npm run db:seed.
 // See docs/invariants/sync-concurrency.md.
 
@@ -65,6 +66,8 @@ function main() {
 
   const problems = perfGuardProblems({
     host: process.env.DB_HOST,
+    dbName: process.env.DB_NAME,
+    allowDb: process.env.PERF_ALLOW_DB,
     nodeEnv: process.env.NODE_ENV,
     appEnv: process.env.APP_ENV,
   })

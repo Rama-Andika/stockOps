@@ -840,12 +840,17 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
   }
 
   // One lookup for every session of the push. A failure here fails the whole push, on purpose:
-  // carrying on without it would store a session twice.
-  const alreadyStored = await findExistingReceives(
-    ctx.db,
-    input.sessions.map((session) => session.sessionId),
-    ctx.pdtAppIdx,
+  // carrying on without it would store a session twice. It stands in the same line as the
+  // sessions: it is a scan of seconds on a big history, and a dozen pushes at the same moment
+  // would otherwise run a dozen scans at once and hold most of the pool.
+  const lookup = await sessionLimiter.run(() =>
+    findExistingReceives(
+      ctx.db,
+      input.sessions.map((session) => session.sessionId),
+      ctx.pdtAppIdx,
+    ),
   )
+  const alreadyStored = lookup.value
   const idempotencyFloorId = composeId(
     ctx.pdtAppIdx,
     Math.max(0, startedAt - IDEMPOTENCY_WINDOW_MS),
@@ -853,7 +858,7 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
   )
 
   const results: SyncSessionResult[] = []
-  let waitedMs = 0
+  let waitedMs = lookup.waitedMs
   for (const session of input.sessions) {
     try {
       const ran = await sessionLimiter.run(() =>

@@ -10,8 +10,9 @@
  * How it works: the first LOGIN_FREE_FAILURES failures of an ID cost nothing. Each failure after
  * that makes the next attempt wait 1, 2, 4, 8 ... seconds, up to LOGIN_MAX_DELAY_MS. During the
  * wait even the right password is refused, otherwise a guesser could keep trying while "waiting".
- * A successful login clears the count, and a count is forgotten after LOGIN_FORGET_AFTER_MS
- * without a failure.
+ * An attempt is counted when it STARTS, not when the database answers: 200 attempts sent at the
+ * same moment must meet the wait of the 4th one instead of all being checked first. A successful
+ * login clears the count, and a count is forgotten after LOGIN_FORGET_AFTER_MS without a failure.
  */
 
 export const LOGIN_FREE_FAILURES = 3
@@ -35,8 +36,15 @@ export type ThrottleVerdict = { allowed: true } | { allowed: false; retryAfterSe
 export type LoginThrottle = {
   /** Call before looking at the password. Does not count anything. */
   check(loginId: string): ThrottleVerdict
-  /** Call when an attempt that was allowed turned out to have a wrong ID or password. */
+  /**
+   * Counts an attempt as a failure. The caller counts it BEFORE the slow part (the database
+   * lookup), in the same tick as `check`, so that attempts that arrive at the same moment cannot
+   * all slip past `check` before any of them is counted. It is then undone by `recordSuccess` or
+   * `forgive`.
+   */
   recordFailure(loginId: string): { failures: number; delaySeconds: number }
+  /** Takes back one `recordFailure`, for an attempt that failed for a reason that is not the user's. */
+  forgive(loginId: string): void
   /** Call when the login succeeded. */
   recordSuccess(loginId: string): void
 }
@@ -65,6 +73,9 @@ export function createLoginThrottle(options: ThrottleOptions = {}): LoginThrottl
   // always the one whose last failure is the oldest.
   const entries = new Map<string, Entry>()
 
+  const delayMsFor = (failures: number) =>
+    failures <= freeFailures ? 0 : Math.min(2 ** (failures - freeFailures - 1) * 1000, maxDelayMs)
+
   function liveEntry(key: string): Entry | undefined {
     const entry = entries.get(key)
     if (!entry) return undefined
@@ -89,10 +100,7 @@ export function createLoginThrottle(options: ThrottleOptions = {}): LoginThrottl
       if (!enabled) return { failures: 0, delaySeconds: 0 }
       const key = normalizeLoginKey(loginId)
       const failures = (liveEntry(key)?.failures ?? 0) + 1
-      const delayMs =
-        failures <= freeFailures
-          ? 0
-          : Math.min(2 ** (failures - freeFailures - 1) * 1000, maxDelayMs)
+      const delayMs = delayMsFor(failures)
       const at = now()
       entries.delete(key)
       entries.set(key, { failures, blockedUntil: at + delayMs, lastFailureAt: at })
@@ -102,6 +110,23 @@ export function createLoginThrottle(options: ThrottleOptions = {}): LoginThrottl
         entries.delete(oldest)
       }
       return { failures, delaySeconds: delayMs / 1000 }
+    },
+
+    forgive(loginId) {
+      if (!enabled) return
+      const key = normalizeLoginKey(loginId)
+      const entry = liveEntry(key)
+      if (!entry) return
+      if (entry.failures <= 1) {
+        entries.delete(key)
+        return
+      }
+      const failures = entry.failures - 1
+      entries.set(key, {
+        failures,
+        blockedUntil: entry.lastFailureAt + delayMsFor(failures),
+        lastFailureAt: entry.lastFailureAt,
+      })
     },
 
     recordSuccess(loginId) {

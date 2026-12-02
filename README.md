@@ -509,7 +509,7 @@ output tidak dirotasi oleh aplikasi.
 
 **Batas percobaan login.** Percobaan login online yang gagal berulang untuk satu ID diperlambat: 3 kegagalan pertama tanpa jeda, lalu percobaan berikutnya harus menunggu 1, 2, 4 ... detik sampai maksimal 60 detik; selama menunggu, password yang benar pun ditolak. ID dihitung tanpa membedakan huruf besar-kecil, aksen, dan spasi di ujung. Hitungan ada di memori satu proses, bukan per alamat IP (proyek ini dipasang dengan dan tanpa Docker), jadi orang luar bisa membuat satu ID menunggu dengan sengaja salah tebak; merestart server menghapus semua hitungan.
 
-**Mengukur.** `npm run perf:probe` (hanya database pengembangan; butuh `npm run db:seed` lebih dulu) mengisi ratusan ribu baris tiruan lalu mencetak lama push satu sesi, agregat unduhan, dan 12 push bersamaan, sebelum dan sesudah pengisian. `npm run perf:probe -- --clean` menghapus persis baris yang dibuatnya. Skrip menolak jalan bila `DB_HOST` bukan komputer ini atau `APP_ENV` berisi staging atau production.
+**Mengukur.** `npm run perf:probe` (hanya database pengembangan; butuh `npm run db:seed` lebih dulu) mengisi ratusan ribu baris tiruan lalu mencetak lama push satu sesi, agregat unduhan, dan 12 push bersamaan, sebelum dan sesudah pengisian. `npm run perf:probe -- --clean` menghapus persis baris yang dibuatnya. Skrip menolak jalan bila `DB_HOST` bukan komputer ini, `DB_NAME` bukan `demo` (nama lain hanya boleh dengan mengisi `PERF_ALLOW_DB` dengan nama yang sama persis, karena terowongan SSH ke server asli pun tampak seperti komputer ini), atau `APP_ENV` berisi staging atau production.
 
 ## 7. Keterbatasan yang Disadari
 

@@ -121,6 +121,17 @@ describe('loginOnline: login throttle', () => {
     expect(result.ok).toBe(true)
   })
 
+  it('lets only the first 4 of many simultaneous guesses reach the password check', async () => {
+    const { login } = setup()
+    const results = await Promise.all(
+      Array.from({ length: 50 }, (_, index) => login(GOOD.loginId, `salah-${index}`)),
+    )
+    const codes = results.map((result) => (result.ok ? 'OK' : result.code))
+    // 3 free attempts, and the 4th one starts the wait that the other 46 run into.
+    expect(codes.filter((code) => code === 'INVALID_CREDENTIALS')).toHaveLength(4)
+    expect(codes.filter((code) => code === 'RATE_LIMITED')).toHaveLength(46)
+  })
+
   it('does not affect other IDs', async () => {
     const { login } = setup()
     await failMany(login, GOOD.loginId, 4)
