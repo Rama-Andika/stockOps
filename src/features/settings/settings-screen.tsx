@@ -19,11 +19,11 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Sun,
   Copy,
   Database,
   Download,
   HardDrive,
+  Info,
   Keyboard,
   KeyboardOff,
   ListChecks,
@@ -31,11 +31,27 @@ import {
   RefreshCw,
   ShieldCheck,
   Stethoscope,
+  Sun,
   SunMoon,
   Vibrate,
   Volume2,
   VolumeX,
 } from 'lucide-react'
+
+function CardTitle({
+  icon: Icon,
+  title,
+}: {
+  icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>
+  title: string
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <Icon className="h-5 w-5 text-brand-bright" aria-hidden="true" />
+      <span>{title}</span>
+    </div>
+  )
+}
 
 function formatBytes(bytes: number | undefined): string {
   if (!bytes || bytes <= 0) return '-'
@@ -218,20 +234,69 @@ export function SettingsScreen() {
   }
 
   return (
-    <div className="flex flex-col gap-4 pb-6">
-      {/* 2. Sinkronisasi Data */}
-      <Card
-        title={
-          <div className="flex items-center gap-2">
-            <Database className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Sinkronisasi Data</span>
-          </div>
-        }
-      >
+    <div className="flex flex-col gap-3 pb-4">
+      {/* 1. Akun & Sesi Operator */}
+      <Card>
         <div className="flex flex-col gap-3">
-          {/* Status info bar */}
-          <div className="flex items-center justify-between gap-2 rounded-lg bg-surface/40 p-2.5 text-xs text-fg-subtle border border-line-soft">
-            <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-wash text-base font-bold text-brand-bright">
+                {user?.fullName?.charAt(0)?.toUpperCase() ?? 'U'}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-base font-bold text-fg">
+                  {user?.fullName ?? 'Operator'}
+                </p>
+                <p className="truncate text-sm text-fg-subtle">ID: {user?.loginId ?? '-'}</p>
+              </div>
+            </div>
+
+            {sessionTtlDaysLeft !== null ? (
+              <Badge tone={sessionTtlDaysLeft <= 2 ? 'warn' : 'success'}>
+                Sesi: {sessionTtlDaysLeft} hari
+              </Badge>
+            ) : null}
+          </div>
+
+          {deviceId ? (
+            <button
+              type="button"
+              onClick={() => void handleCopyDeviceId()}
+              className="flex w-full items-center justify-between gap-2 rounded-lg border border-line-soft bg-surface/40 px-3 py-2 text-left text-xs text-fg-subtle transition hover:border-line-hover hover:text-fg"
+              title="Klik untuk menyalin Device ID"
+            >
+              <span className="shrink-0">ID Perangkat</span>
+              <span className="flex min-w-0 items-center gap-1.5 font-mono text-fg-muted">
+                <span className="truncate">{deviceId}</span>
+                {copied ? (
+                  <Check className="h-4 w-4 shrink-0 text-ok-bright" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+              </span>
+            </button>
+          ) : null}
+
+          <div className="border-t border-line-soft pt-3">
+            <ConfirmButton
+              tone="danger"
+              className="w-full"
+              label="Logout"
+              confirmLabel="Tahan terus untuk keluar…"
+              onConfirm={() => void logout()}
+            />
+            <p className="mt-1.5 text-center text-xs text-fg-subtle">
+              Data sesi dan pekerjaan offline tetap tersimpan di perangkat setelah logout.
+            </p>
+          </div>
+        </div>
+      </Card>
+
+      {/* 2. Sinkronisasi Data */}
+      <Card title={<CardTitle icon={Database} title="Sinkronisasi Data" />}>
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-line-soft bg-surface/40 px-3 py-2 text-xs text-fg-subtle">
+            <div className="flex min-w-0 items-center gap-1.5">
               <Clock className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
               <span className="truncate">
                 {lastPullAt
@@ -240,21 +305,20 @@ export function SettingsScreen() {
               </span>
             </div>
             {lastPullAt ? (
-              <span className="shrink-0 font-mono text-[11px] text-fg-muted hidden sm:inline">
+              <span className="hidden shrink-0 font-mono text-[11px] text-fg-muted sm:inline">
                 {formatDateTime(lastPullAt)}
               </span>
             ) : null}
           </div>
 
-          {/* Download progress bar */}
           {pullProgress.running ? (
             <div className="rounded-xl border border-info bg-info-wash/40 p-3">
               <div className="flex items-center justify-between gap-2 text-sm font-semibold text-info-text">
                 <span className="flex items-center gap-1.5">
-                  <RefreshCw className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+                  <RefreshCw className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
                   Mengunduh: {pullProgress.kind}
                 </span>
-                <span className="tabular-nums font-mono">
+                <span className="font-mono tabular-nums">
                   {pullProgress.fetched}
                   {pullProgress.total ? ` / ${pullProgress.total}` : ''}
                 </span>
@@ -272,29 +336,26 @@ export function SettingsScreen() {
             </div>
           ) : null}
 
-          {/* Action buttons */}
-          <div className="flex flex-col gap-2.5">
-            {/* Refresh PO */}
+          <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1">
               <Button
                 variant="secondary"
-                className="flex items-center justify-center gap-2 w-full font-semibold"
+                className="flex w-full items-center justify-center gap-2"
                 disabled={!online || pullProgress.running}
                 onClick={() => void handleRefreshPo()}
               >
                 <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>Refresh PO</span>
               </Button>
-              <p className="text-xs text-fg-subtle px-1">
+              <p className="px-1 text-xs text-fg-subtle">
                 Perbarui daftar PO terbaru dari server tanpa mengunduh ulang master barang.
               </p>
             </div>
 
-            {/* Unduh Ulang Master Data */}
             <div className="flex flex-col gap-1">
               <Button
                 variant="primary"
-                className="flex items-center justify-center gap-2 w-full font-semibold"
+                className="flex w-full items-center justify-center gap-2"
                 disabled={!online || pullProgress.running}
                 onClick={() => void handleDownload()}
               >
@@ -303,22 +364,21 @@ export function SettingsScreen() {
                   {pullProgress.running ? 'Sedang Mengunduh…' : 'Unduh Ulang Data (PO & Master)'}
                 </span>
               </Button>
-              <p className="text-xs text-fg-subtle px-1">
+              <p className="px-1 text-xs text-fg-subtle">
                 Unduh penuh seluruh data barang, barcode, unit, vendor, dan PO untuk kesiapan kerja
                 offline.
               </p>
             </div>
 
-            {/* Cleanup */}
-            <div className="flex flex-col gap-1 pt-1 border-t border-line-soft">
+            <div className="flex flex-col gap-1 border-t border-line-soft pt-3">
               <ConfirmButton
                 tone="danger"
-                className="w-full touch-target rounded-lg font-semibold"
-                label="Bersihkan Dokumen yang Sudah Masuk Sistem"
+                className="w-full"
+                label="Bersihkan Sesi Tersinkron"
                 confirmLabel="Tahan terus… data akan dibersihkan"
                 onConfirm={() => void handleCleanup()}
               />
-              <p className="text-xs text-fg-subtle px-1">
+              <p className="px-1 text-xs text-fg-subtle">
                 Hapus dokumen sesi yang sudah tersinkron untuk mengosongkan memori. Data master
                 tetap aman.
               </p>
@@ -328,19 +388,12 @@ export function SettingsScreen() {
       </Card>
 
       {/* 3. Tampilan & Umpan Balik */}
-      <Card
-        title={
-          <div className="flex items-center gap-2">
-            <SunMoon className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Tampilan & Umpan Balik</span>
-          </div>
-        }
-      >
+      <Card title={<CardTitle icon={SunMoon} title="Tampilan &amp; Umpan Balik" />}>
         <div className="flex flex-col gap-2.5">
           <SettingRow
             icon={Sun}
             title="Tema Terang"
-            description="Latar terang untuk gudang atau dok bongkar yang sangat terang. Tema gelap tetap default. Bisa juga diganti dari ikon matahari/bulan di bagian atas layar."
+            description="Latar terang untuk area gudang yang terang. Dapat diganti cepat dari ikon di bagian atas."
             checked={theme === 'light'}
             onChange={(checked) => updatePreferences({ theme: checked ? 'light' : 'dark' })}
           />
@@ -360,44 +413,26 @@ export function SettingsScreen() {
             checked={preferences.feedbackVibrate}
             onChange={(checked) => updatePreferences({ feedbackVibrate: checked })}
           />
+
+          <div className="flex flex-col gap-1 border-t border-line-soft pt-3">
+            <Button
+              variant="secondary"
+              className="flex w-full items-center justify-center gap-2"
+              onClick={handleTestFeedback}
+            >
+              <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Putar Ketiga Nada</span>
+            </Button>
+            <p className="px-1 text-xs text-fg-subtle">
+              Putar nada berhasil (1× bip), lebih (2× bip), dan gagal (1× panjang) untuk memeriksa
+              speaker tanpa men-scan barang.
+            </p>
+          </div>
         </div>
       </Card>
 
-      {/* 3c. Tes Suara & Getar (Tim IT) */}
-      <Card
-        title={
-          <div className="flex items-center gap-2">
-            <Volume2 className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Tes Suara & Getar</span>
-          </div>
-        }
-      >
-        <div className="flex flex-col gap-1">
-          <Button
-            variant="secondary"
-            className="flex w-full items-center justify-center gap-2 font-semibold"
-            onClick={handleTestFeedback}
-          >
-            <Play className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Putar Ketiga Nada</span>
-          </Button>
-          <p className="text-xs text-fg-subtle px-1">
-            Berhasil (satu bip pendek) → kelebihan terima (dua bip) → gagal (satu bunyi panjang).
-            Dipakai user saat menyiapkan PDT, supaya speaker bisa diperiksa tanpa harus sengaja
-            men-scan barang yang salah.
-          </p>
-        </div>
-      </Card>
-
-      {/* 3b. Cara Input Barang */}
-      <Card
-        title={
-          <div className="flex items-center gap-2">
-            <ListChecks className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Cara Input Barang</span>
-          </div>
-        }
-      >
+      {/* 4. Cara Input Barang */}
+      <Card title={<CardTitle icon={ListChecks} title="Cara Input Barang" />}>
         <div className="flex flex-col gap-2.5">
           <SettingRow
             icon={ListChecks}
@@ -417,49 +452,37 @@ export function SettingsScreen() {
         </div>
       </Card>
 
-      {/* 4. Ringkasan Data Lokal */}
-      <Card
-        title={
-          <div className="flex items-center gap-2">
-            <HardDrive className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Ringkasan Data Lokal</span>
-          </div>
-        }
-      >
+      {/* 5. Ringkasan Data Lokal */}
+      <Card title={<CardTitle icon={HardDrive} title="Ringkasan Data Lokal" />}>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <div className="rounded-xl border border-line bg-surface/40 p-3">
-            <p className="text-xs text-fg-subtle">PO Aktif</p>
-            <p className="mt-1 text-xl font-bold  text-fg">{counts.purchases ?? 0}</p>
-          </div>
-          <div className="rounded-xl border border-line bg-surface/40 p-3">
-            <p className="text-xs text-fg-subtle">Master Barang</p>
-            <p className="mt-1 text-xl font-bold  text-fg">{counts.items ?? 0}</p>
-          </div>
-          <div className="rounded-xl border border-line bg-surface/40 p-3">
-            <p className="text-xs text-fg-subtle">Sesi Tersimpan</p>
-            <p className="mt-1 text-xl font-bold  text-fg">{sessionCount}</p>
-          </div>
-          <div className="rounded-xl border border-line bg-surface/40 p-3">
-            <p className="text-xs text-fg-subtle">Penyimpanan</p>
-            <p className="mt-1 text-xl font-bold  text-fg">{formatBytes(usage?.usage)}</p>
-          </div>
+          {[
+            ['PO Aktif', counts.purchases ?? 0],
+            ['Master Barang', counts.items ?? 0],
+            ['Sesi Tersimpan', sessionCount],
+            ['Penyimpanan', formatBytes(usage?.usage)],
+          ].map(([label, value]) => (
+            <div
+              key={String(label)}
+              className="rounded-xl border border-line-soft bg-surface/40 p-3"
+            >
+              <p className="text-xs text-fg-subtle">{label}</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-fg">{value}</p>
+            </div>
+          ))}
         </div>
       </Card>
 
-      {/* 5. Info & Diagnostik (Tim IT) */}
-      <details className="group rounded-xl border border-line bg-surface/60 p-4 transition">
-        <summary className="flex cursor-pointer items-center justify-between gap-2 text-base font-bold text-fg select-none">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Info</span>
-          </div>
+      {/* 6. Info & Diagnostik (Tim IT) */}
+      <details className="group rounded-xl border border-line bg-surface/60 p-3 transition">
+        <summary className="flex cursor-pointer select-none items-center justify-between gap-2 text-lg font-bold text-fg">
+          <CardTitle icon={Info} title="Info" />
           <ChevronDown
             className="h-5 w-5 text-fg-subtle transition-transform duration-200 group-open:rotate-180"
             aria-hidden="true"
           />
         </summary>
 
-        <div className="mt-4 flex flex-col gap-4 border-t border-line-soft pt-3">
+        <div className="mt-3 flex flex-col gap-3 border-t border-line-soft pt-3">
           {/* The only door to /diagnostics. It sits inside this collapsed "Info" block on
               purpose: the IT team is talked through it over the phone ("Pengaturan → Info →
               Diagnostik"), while an operator scanning all day never trips over it. A hidden
@@ -479,123 +502,50 @@ export function SettingsScreen() {
             </span>
             <ChevronRight className="h-5 w-5 shrink-0 text-fg-subtle" aria-hidden="true" />
           </Link>
-          {/* Data Master Terperinci */}
           <div>
             <p className="mb-1.5 text-sm font-semibold text-fg-muted">
               Rincian Master Database Lokal
             </p>
             <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className="flex justify-between rounded-lg border border-line-soft bg-surface/30 p-2 text-fg-muted">
-                <span>PO</span>
-                <span className="font-bold  text-fg">{counts.purchases ?? 0}</span>
-              </div>
-              <div className="flex justify-between rounded-lg border border-line-soft bg-surface/30 p-2 text-fg-muted">
-                <span>Item PO</span>
-                <span className="font-bold  text-fg">{counts.purchaseItems ?? 0}</span>
-              </div>
-              <div className="flex justify-between rounded-lg border border-line-soft bg-surface/30 p-2 text-fg-muted">
-                <span>Master Barang</span>
-                <span className="font-bold  text-fg">{counts.items ?? 0}</span>
-              </div>
-              <div className="flex justify-between rounded-lg border border-line-soft bg-surface/30 p-2 text-fg-muted">
-                <span>Satuan (UOM)</span>
-                <span className="font-bold  text-fg">{counts.units ?? 0}</span>
-              </div>
-              <div className="flex justify-between rounded-lg border border-line-soft bg-surface/30 p-2 text-fg-muted">
-                <span>Vendor</span>
-                <span className="font-bold  text-fg">{counts.vendors ?? 0}</span>
-              </div>
-              <div className="flex justify-between rounded-lg border border-line-soft bg-surface/30 p-2 text-fg-muted">
-                <span>Konversi Satuan</span>
-                <span className="font-bold  text-fg">{counts.vendorItems ?? 0}</span>
-              </div>
+              {[
+                ['PO', counts.purchases ?? 0],
+                ['Item PO', counts.purchaseItems ?? 0],
+                ['Master Barang', counts.items ?? 0],
+                ['Satuan (UOM)', counts.units ?? 0],
+                ['Vendor', counts.vendors ?? 0],
+                ['Konversi Satuan', counts.vendorItems ?? 0],
+              ].map(([label, value]) => (
+                <div
+                  key={String(label)}
+                  className="flex items-center justify-between rounded-lg border border-line-soft bg-surface/30 px-2.5 py-2 text-fg-muted"
+                >
+                  <span>{label}</span>
+                  <span className="font-bold tabular-nums text-fg">{value}</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
       </details>
 
-      {/* 4b. Versi Aplikasi */}
-      <Card
-        title={
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-brand-bright" aria-hidden="true" />
-            <span>Versi Aplikasi</span>
-          </div>
-        }
-      >
+      {/* 7. Versi Aplikasi */}
+      <Card title={<CardTitle icon={ShieldCheck} title="Versi Aplikasi" />}>
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-line-soft bg-surface/40 p-2.5">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-line-soft bg-surface/40 px-3 py-2">
             <span className="text-xs text-fg-subtle">Versi terpasang</span>
-            <span className="font-mono text-sm font-bold text-fg">{formatAppVersion()}</span>
+            <span className="font-mono text-sm font-bold tabular-nums text-fg">
+              {formatAppVersion()}
+            </span>
           </div>
-          <div className="flex flex-col gap-1">
-            <Button
-              variant="secondary"
-              className="flex w-full items-center justify-center gap-2 font-semibold"
-              disabled={!online}
-              onClick={() => void handleCheckUpdate()}
-            >
-              <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Cek Pembaruan</span>
-            </Button>
-          </div>
-        </div>
-      </Card>
-
-      {/* 1. Akun & Sesi Operator */}
-      <Card>
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3 rounded-xl  bg-surface/40 ">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-wash text-lg font-bold text-brand-bright">
-                {user?.fullName?.charAt(0)?.toUpperCase() ?? 'U'}
-              </div>
-              <div className="min-w-0">
-                <p className="truncate text-base font-bold text-fg">
-                  {user?.fullName ?? 'Operator'}
-                </p>
-                <p className="truncate text-sm text-fg-subtle">ID: {user?.loginId ?? '-'}</p>
-              </div>
-            </div>
-
-            <div className="flex flex-col items-end gap-1.5 shrink-0">
-              {sessionTtlDaysLeft !== null ? (
-                <Badge tone={sessionTtlDaysLeft <= 2 ? 'warn' : 'success'}>
-                  Sesi: {sessionTtlDaysLeft} hari
-                </Badge>
-              ) : null}
-            </div>
-          </div>
-          <div>
-            {deviceId ? (
-              <button
-                type="button"
-                onClick={() => void handleCopyDeviceId()}
-                className="flex items-start gap-1 rounded-md  py-1 text-xs w-full! text-fg-subtle transition hover:bg-raised hover:text-fg"
-                title="Klik untuk menyalin Device ID"
-              >
-                <span className="font-mono">{deviceId}</span>
-                {copied ? (
-                  <Check className="h-5 w-5 text-ok-bright" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-5 w-5" aria-hidden="true" />
-                )}
-              </button>
-            ) : null}
-          </div>
-
-          <div className="pt-1">
-            <ConfirmButton
-              tone="danger"
-              className="w-full touch-target rounded-lg font-semibold"
-              label="Logout"
-              confirmLabel="Tahan terus untuk keluar…"
-              onConfirm={() => void logout()}
-            />
-            <p className="mt-1.5 text-center text-xs text-fg-subtle">
-              Data sesi dan pekerjaan offline tetap tersimpan di perangkat setelah logout.
-            </p>
-          </div>
+          <Button
+            variant="secondary"
+            className="flex w-full items-center justify-center gap-2"
+            disabled={!online}
+            onClick={() => void handleCheckUpdate()}
+          >
+            <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Cek Pembaruan</span>
+          </Button>
         </div>
       </Card>
     </div>
