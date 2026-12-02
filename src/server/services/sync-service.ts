@@ -294,6 +294,402 @@ async function resolveServerConv(
   }))
 }
 
+/** The PO header of a session, read again from the database (never taken from the payload). */
+async function readPurchaseHeader(db: Database, purchaseId: bigint) {
+  const rows = await db
+    .select({
+      purchaseId: posPurchase.purchaseId,
+      status: posPurchase.status,
+      vendorId: posPurchase.vendorId,
+      locationId: posPurchase.locationId,
+      companyId: posPurchase.companyId,
+      includeTax: posPurchase.includeTax,
+      taxPercent: posPurchase.taxPercent,
+      discountPercent: posPurchase.discountPercent,
+      paymentType: posPurchase.paymentType,
+      currencyId: posPurchase.currencyId,
+      priceIncludeTax: posPurchase.priceIncludeTax,
+    })
+    .from(posPurchase)
+    .where(eq(posPurchase.purchaseId, purchaseId))
+    .limit(1)
+  return rows[0]
+}
+
+type PurchaseHeader = NonNullable<Awaited<ReturnType<typeof readPurchaseHeader>>>
+
+/** The PO lines a session refers to, restricted to lines that belong to THIS PO. */
+async function readPurchaseLines(db: Database, purchaseId: bigint, purchaseItemIds: bigint[]) {
+  return db
+    .select({
+      purchaseItemId: posPurchaseItem.purchaseItemId,
+      purchaseId: posPurchaseItem.purchaseId,
+      itemMasterId: posPurchaseItem.itemMasterId,
+      qty: posPurchaseItem.qty,
+      uomId: posPurchaseItem.uomId,
+      amount: posPurchaseItem.amount,
+      discountAmount: posPurchaseItem.discountAmount,
+    })
+    .from(posPurchaseItem)
+    .where(
+      and(
+        inArray(posPurchaseItem.purchaseItemId, purchaseItemIds),
+        eq(posPurchaseItem.purchaseId, purchaseId),
+      ),
+    )
+}
+
+type PurchaseLine = Awaited<ReturnType<typeof readPurchaseLines>>[number]
+
+/**
+ * Everything a valid session needs before anything is written: the PO, its lines, the figures
+ * the document will carry and the number prefix. Nothing in it touches the database again,
+ * except the lookups inside writeReceiveDocument that need the lock (the document counter).
+ */
+interface SessionPlan {
+  purchase: PurchaseHeader
+  vendorId: bigint
+  byPurchaseItem: Map<string, PurchaseLine>
+  stockUomByItem: Map<string, bigint | null>
+  itemIds: bigint[]
+  evaluation: ReturnType<typeof evaluateSession>
+  lineFinancials: ReturnType<typeof computeLineFinance>[]
+  headerFinance: ReturnType<typeof computeHeaderFinance>
+  sanitized: ReturnType<typeof sanitizeReceiveDate>
+  prefixNumber: string
+  now: Date
+}
+
+type PlanOutcome = { ok: true; plan: SessionPlan } | { ok: false; result: SyncSessionResult }
+
+/**
+ * Reads what the session refers to and checks it, steps 2 to 6 of the story told in
+ * processSession. Writes nothing. A session that must be refused comes back as `ok: false` with
+ * the answer to send; both refusals about the PO are PERMANENT, so the device turns the session
+ * into a rejection and drops it from the queue instead of retrying forever.
+ */
+async function planSession(ctx: SyncContext, session: ReceiveSessionInput): Promise<PlanOutcome> {
+  // 2) The PO must still exist and still be CHECKED. Admin can close or delete it while the
+  //    device is offline with a session already open, so its status is re-read here and never
+  //    taken from the payload.
+  const purchase = await readPurchaseHeader(ctx.db, BigInt(session.purchaseId))
+  if (!purchase) {
+    return {
+      ok: false,
+      result: failed(session, 'PURCHASE_NOT_FOUND', 'PO tidak ditemukan di database pusat.'),
+    }
+  }
+  if (purchase.status !== PULLABLE_PURCHASE_STATUS) {
+    return {
+      ok: false,
+      result: failed(
+        session,
+        'PURCHASE_NOT_CHECKED',
+        `PO sudah tidak berstatus ${PULLABLE_PURCHASE_STATUS} dan tidak boleh diterima.`,
+      ),
+    }
+  }
+
+  const vendorId = purchase.vendorId ?? BigInt(0)
+
+  // 3) Load the referenced PO lines and prove that each one belongs to THIS PO and to the
+  //    item the device claims. The device checks this too, but it may have been working from
+  //    a days-old pull; letting a mismatch through would book received goods against someone
+  //    else's order.
+  const purchaseItemIds = [...new Set(session.items.map((item) => BigInt(item.purchaseItemId)))]
+  const purchaseItemRows = await readPurchaseLines(
+    ctx.db,
+    BigInt(session.purchaseId),
+    purchaseItemIds,
+  )
+
+  const byPurchaseItem = new Map(purchaseItemRows.map((row) => [String(row.purchaseItemId), row]))
+  for (const line of session.items) {
+    const purchaseItem = byPurchaseItem.get(line.purchaseItemId)
+    if (!purchaseItem) {
+      return {
+        ok: false,
+        result: failed(
+          session,
+          'VALIDATION',
+          `Barang (item PO ${line.purchaseItemId}) bukan bagian dari PO ini.`,
+        ),
+      }
+    }
+    if (String(purchaseItem.itemMasterId) !== line.itemMasterId) {
+      return {
+        ok: false,
+        result: failed(
+          session,
+          'VALIDATION',
+          `Barang (item PO ${line.purchaseItemId}) tidak cocok dengan master barang.`,
+        ),
+      }
+    }
+  }
+
+  // 4) Smallest stock unit per item, which is what pos_receive_item.uom_id stores. The qty
+  //    itself stays in the PO unit — src/core/receiving/uom.ts explains which column holds which.
+  const itemIds = [...new Set(session.items.map((item) => BigInt(item.itemMasterId)))]
+  const itemRows = await ctx.db
+    .select({ itemMasterId: posItemMaster.itemMasterId, uomStockId: posItemMaster.uomStockId })
+    .from(posItemMaster)
+    .where(inArray(posItemMaster.itemMasterId, itemIds))
+  const stockUomByItem = new Map(itemRows.map((row) => [String(row.itemMasterId), row.uomStockId]))
+
+  // 5) Qty already received for these PO lines, summed over every document and device. Read
+  //    here rather than trusted from the payload: several PDTs may be receiving one PO at the
+  //    same time, so this is the only point where the real total exists. It decides whether
+  //    the session is an over-receive — which is flagged, not refused.
+  const alreadyRows = await ctx.db
+    .select({
+      purchaseItemId: posReceiveItem.purchaseItemId,
+      receivedQty: sql<string>`COALESCE(SUM(${posReceiveItem.qty}), 0)`,
+    })
+    .from(posReceiveItem)
+    .where(inArray(posReceiveItem.purchaseItemId, purchaseItemIds))
+    .groupBy(posReceiveItem.purchaseItemId)
+
+  const evaluation = evaluateSession(
+    session.items.map((item) => ({ purchaseItemId: item.purchaseItemId, qty: item.qty })),
+    purchaseItemRows.map((row) => ({
+      purchaseItemId: String(row.purchaseItemId),
+      orderedQty: Number(row.qty ?? 0),
+    })),
+    alreadyRows.map((row) => ({
+      purchaseItemId: String(row.purchaseItemId),
+      receivedQty: Number(row.receivedQty ?? 0),
+    })),
+  )
+
+  // 5b) Document finances: compute per-line & total (data sourced from PO).
+  //     - item discount prorated against received qty
+  //     - tax follows PO price_include_tax (0 = price excludes tax)
+  //     - all figures rounded to 2 decimals (round half-up) via dec2()
+  const lineFinancials: ReturnType<typeof computeLineFinance>[] = []
+  let itemsTotalAmount = 0
+  for (let index = 0; index < evaluation.lines.length; index += 1) {
+    const line = evaluation.lines[index]!
+    const purchaseItem = byPurchaseItem.get(line.purchaseItemId)!
+    const finance = computeLineFinance({
+      qtyReceived: line.sessionQty,
+      qtyOrdered: Number(purchaseItem.qty ?? 0),
+      amount: Number(purchaseItem.amount ?? 0),
+      discountAmountOrdered: Number(purchaseItem.discountAmount ?? 0),
+    })
+    lineFinancials.push(finance)
+    itemsTotalAmount = dec2(itemsTotalAmount + finance.totalAmount)
+  }
+  const headerFinance = computeHeaderFinance({
+    itemsTotalAmount,
+    discountPercent: Number(purchase.discountPercent ?? 0),
+    taxPercent: Number(purchase.taxPercent ?? 0),
+    priceIncludeTax: Number(purchase.priceIncludeTax ?? 0),
+  })
+
+  // 6) Receive date & document number prefix.
+  const now = ctx.now()
+  const sanitized = sanitizeReceiveDate(session.receiveDate, now)
+  const prefixNumber = buildPrefix(ctx.prefix, sanitized.parsed)
+
+  return {
+    ok: true,
+    plan: {
+      purchase,
+      vendorId,
+      byPurchaseItem,
+      stockUomByItem,
+      itemIds,
+      evaluation,
+      lineFinancials,
+      headerFinance,
+      sanitized,
+      prefixNumber,
+      now,
+    },
+  }
+}
+
+/**
+ * Step 7: the document and all its lines in ONE transaction. A half-written receipt is wrong in
+ * admin and invisible to the device, which would retry and duplicate it. The lock around the
+ * transaction serializes the numbering — the counter is MAX(counter) + 1 for the month, which
+ * two concurrent pushes would otherwise read as the same value.
+ */
+async function writeReceiveDocument(
+  ctx: SyncContext,
+  session: ReceiveSessionInput,
+  plan: SessionPlan,
+): Promise<SyncSessionResult> {
+  const {
+    purchase,
+    vendorId,
+    byPurchaseItem,
+    stockUomByItem,
+    itemIds,
+    evaluation,
+    lineFinancials,
+    headerFinance,
+    sanitized,
+    prefixNumber,
+    now,
+  } = plan
+
+  return withNamedLock(`stockops:doc:${prefixNumber}`, async () =>
+    ctx.db.transaction(async (tx) => {
+      // Re-check idempotency inside the lock.
+      const existingInTx = await findExistingReceive(tx, session.sessionId, ctx.pdtAppIdx)
+      if (existingInTx) return buildReplayResult(tx, session, existingInTx)
+
+      const counterRows = rowsOf<Row>(
+        await tx.execute(
+          sql`SELECT COALESCE(MAX(counter), 0) AS max_counter FROM pos_receive WHERE prefix_number = ${prefixNumber}`,
+        ),
+      )
+      const counter = Number(counterRows[0]?.max_counter ?? 0) + 1
+      const number = buildNumber(prefixNumber, counter)
+      const receiveId = ctx.receiveIdGen.next()
+
+      // Due date follows vendor terms (vendor.due_date = number of days).
+      const vendorRows = await tx
+        .select({ dueDate: vendor.dueDate })
+        .from(vendor)
+        .where(eq(vendor.vendorId, vendorId))
+        .limit(1)
+      const dueDays = Number(vendorRows[0]?.dueDate ?? 0)
+      const dueDate = toMysqlDate(
+        dueDays > 0 ? addDays(sanitized.parsed, dueDays) : sanitized.parsed,
+      )
+
+      await tx.insert(posReceive).values({
+        receiveId,
+        status: RECEIVE_STATUS_DRAFT,
+        note: buildSessionNote({
+          sessionId: session.sessionId,
+          deviceId: session.deviceId,
+          userId: session.userId,
+        }),
+        approval1: BigInt(0),
+        approval2: BigInt(0),
+        approval3: BigInt(0),
+        includeTax: purchase.includeTax ?? 0,
+        totalTax: String(headerFinance.totalTax),
+        totalAmount: String(headerFinance.totalAmount),
+        taxPercent: purchase.taxPercent ?? '0',
+        discountPercent: purchase.discountPercent ?? '0',
+        discountTotal: String(headerFinance.discountTotal),
+        paymentType: purchase.paymentType ?? null,
+        locationId: purchase.locationId ?? BigInt(0),
+        userId: BigInt(session.userId),
+        number,
+        counter,
+        vendorId,
+        date: sanitized.value,
+        currencyId: purchase.currencyId ?? null,
+        prefixNumber,
+        purchaseId: BigInt(session.purchaseId),
+        dueDate,
+        invoiceNumber: session.invoiceNumber,
+        doNumber: session.doNumber,
+        type: 1,
+        priceIncludeTax: purchase.priceIncludeTax ?? 0,
+        createdAt: sanitized.value,
+      })
+
+      // Document history for admin system: new incoming receipt created from PDT.
+      await tx.insert(documentHistory).values({
+        documentHistoryId: ctx.docHistoryIdGen.next(),
+        type: 2,
+        userId: BigInt(session.userId),
+        employeeId: BigInt(0),
+        description: `New incoming document ${number} created from PDT device ${session.deviceId}.`,
+        refId: receiveId,
+        date: toMysqlDateTime(now),
+      })
+
+      const vendorItemRows = await resolveServerConv(tx, vendorId, itemIds)
+
+      const resultLines: SyncSessionResult['lines'] = []
+      for (let index = 0; index < evaluation.lines.length; index += 1) {
+        const line = evaluation.lines[index]!
+        const input = session.items[index]!
+        const purchaseItem = byPurchaseItem.get(line.purchaseItemId)!
+        const finance = lineFinancials[index]!
+        const uomPurchaseId = String(purchaseItem.uomId ?? 0)
+        const conv = resolveConvQty(vendorItemRows, {
+          vendorId: String(purchase.vendorId ?? 0),
+          itemMasterId: input.itemMasterId,
+          uomPurchaseId,
+        })
+        const memo = line.overReceive
+          ? buildOverReceiveMemo({
+              orderedQty: line.orderedQty,
+              newTotal: line.newTotal,
+              excess: line.excess,
+            })
+          : null
+
+        await tx.insert(posReceiveItem).values({
+          receiveItemId: ctx.itemIdGen.next(),
+          itemMasterId: BigInt(input.itemMasterId),
+          qty: String(line.sessionQty),
+          totalAmount: String(finance.totalAmount),
+          amount: String(finance.amount),
+          discountAmount: String(finance.discountAmount),
+          deliveryDate: sanitized.value,
+          uomId: stockUomByItem.get(input.itemMasterId) ?? BigInt(0),
+          receiveId,
+          purchaseItemId: BigInt(line.purchaseItemId),
+          expiredDate: toMysqlDate(sanitized.parsed),
+          apCoaId: BigInt(0),
+          type: 0,
+          companyId: purchase.companyId ?? BigInt(0),
+          isBonus: 0,
+          memo,
+          status: null,
+          priceImport: '0.00',
+          transport: '0.00',
+          bea: '0.00',
+          komisi: '0.00',
+          lainLain: '0.00',
+          segment1Id: BigInt(0),
+          convUnit: '1',
+          dis1Percent: '0.00',
+          dis1Val: '0.00',
+          dis2Percent: '0.00',
+          dis2Val: '0.00',
+          dis3Percent: '0.00',
+          dis3Val: '0.00',
+          dis4Percent: '0.00',
+          dis4Val: '0.00',
+          uomPurchaseId: BigInt(uomPurchaseId),
+          qtyPurchase: String(conv.convQty),
+          expiredCheckStatus: 0,
+          expiredCheckId: BigInt(0),
+        })
+
+        resultLines.push(lineResult(input.clientLineId, line, memo))
+      }
+
+      const overCount = resultLines.filter((line) => line.overReceive).length
+      const message =
+        overCount > 0
+          ? `${overCount} item melebihi pesanan dan menunggu persetujuan admin.`
+          : 'Dokumen penerimaan berhasil dikirim.'
+
+      return buildSuccessResult(session, receiveId, number, resultLines, 'OK', message)
+    }),
+  )
+}
+
+/**
+ * One session, start to finish. In order: replay (the session was stored already), plan (read and
+ * check what it refers to), write (the document and its lines).
+ *
+ * The lock on the session id serializes two pushes of the SAME session, so it is never stored
+ * twice. Every refusal below is an answer, not an exception: one bad session never sinks the
+ * rest of the push.
+ */
 async function processSession(
   ctx: SyncContext,
   session: ReceiveSessionInput,
@@ -303,304 +699,15 @@ async function processSession(
   return withNamedLock(sessionLockName, async () => {
     // 1) Has this session already been stored? A device whose answer never arrived retries the
     //    same session, so the session marker in pos_receive.note is looked up first and the
-    //    existing document replayed. Checked a second time inside the transaction below,
-    //    because this read races with a concurrent push of the same session.
+    //    existing document replayed. Checked a second time inside the transaction in
+    //    writeReceiveDocument, because this read races with a concurrent push of the same session.
     const existing = await findExistingReceive(ctx.db, session.sessionId, ctx.pdtAppIdx)
     if (existing) return buildReplayResult(ctx.db, session, existing)
 
-    // 2) The PO must still exist and still be CHECKED. Admin can close or delete it while the
-    //    device is offline with a session already open, so its status is re-read here and never
-    //    taken from the payload. Both failures below are PERMANENT: the device turns the
-    //    session into a rejection and drops it from the queue instead of retrying forever.
-    const purchaseRows = await ctx.db
-      .select({
-        purchaseId: posPurchase.purchaseId,
-        status: posPurchase.status,
-        vendorId: posPurchase.vendorId,
-        locationId: posPurchase.locationId,
-        companyId: posPurchase.companyId,
-        includeTax: posPurchase.includeTax,
-        taxPercent: posPurchase.taxPercent,
-        discountPercent: posPurchase.discountPercent,
-        paymentType: posPurchase.paymentType,
-        currencyId: posPurchase.currencyId,
-        priceIncludeTax: posPurchase.priceIncludeTax,
-      })
-      .from(posPurchase)
-      .where(eq(posPurchase.purchaseId, BigInt(session.purchaseId)))
-      .limit(1)
-    const purchase = purchaseRows[0]
-    if (!purchase) {
-      return failed(session, 'PURCHASE_NOT_FOUND', 'PO tidak ditemukan di database pusat.')
-    }
-    if (purchase.status !== PULLABLE_PURCHASE_STATUS) {
-      return failed(
-        session,
-        'PURCHASE_NOT_CHECKED',
-        `PO sudah tidak berstatus ${PULLABLE_PURCHASE_STATUS} dan tidak boleh diterima.`,
-      )
-    }
+    const planned = await planSession(ctx, session)
+    if (!planned.ok) return planned.result
 
-    const vendorId = purchase.vendorId ?? BigInt(0)
-
-    // 3) Load the referenced PO lines and prove that each one belongs to THIS PO and to the
-    //    item the device claims. The device checks this too, but it may have been working from
-    //    a days-old pull; letting a mismatch through would book received goods against someone
-    //    else's order.
-    const purchaseItemIds = [...new Set(session.items.map((item) => BigInt(item.purchaseItemId)))]
-    const purchaseItemRows = await ctx.db
-      .select({
-        purchaseItemId: posPurchaseItem.purchaseItemId,
-        purchaseId: posPurchaseItem.purchaseId,
-        itemMasterId: posPurchaseItem.itemMasterId,
-        qty: posPurchaseItem.qty,
-        uomId: posPurchaseItem.uomId,
-        amount: posPurchaseItem.amount,
-        discountAmount: posPurchaseItem.discountAmount,
-      })
-      .from(posPurchaseItem)
-      .where(
-        and(
-          inArray(posPurchaseItem.purchaseItemId, purchaseItemIds),
-          eq(posPurchaseItem.purchaseId, BigInt(session.purchaseId)),
-        ),
-      )
-
-    const byPurchaseItem = new Map(purchaseItemRows.map((row) => [String(row.purchaseItemId), row]))
-    for (const line of session.items) {
-      const purchaseItem = byPurchaseItem.get(line.purchaseItemId)
-      if (!purchaseItem) {
-        return failed(
-          session,
-          'VALIDATION',
-          `Barang (item PO ${line.purchaseItemId}) bukan bagian dari PO ini.`,
-        )
-      }
-      if (String(purchaseItem.itemMasterId) !== line.itemMasterId) {
-        return failed(
-          session,
-          'VALIDATION',
-          `Barang (item PO ${line.purchaseItemId}) tidak cocok dengan master barang.`,
-        )
-      }
-    }
-
-    // 4) Smallest stock unit per item, which is what pos_receive_item.uom_id stores. The qty
-    //    itself stays in the PO unit — src/core/receiving/uom.ts explains which column holds which.
-    const itemIds = [...new Set(session.items.map((item) => BigInt(item.itemMasterId)))]
-    const itemRows = await ctx.db
-      .select({ itemMasterId: posItemMaster.itemMasterId, uomStockId: posItemMaster.uomStockId })
-      .from(posItemMaster)
-      .where(inArray(posItemMaster.itemMasterId, itemIds))
-    const stockUomByItem = new Map(
-      itemRows.map((row) => [String(row.itemMasterId), row.uomStockId]),
-    )
-
-    // 5) Qty already received for these PO lines, summed over every document and device. Read
-    //    here rather than trusted from the payload: several PDTs may be receiving one PO at the
-    //    same time, so this is the only point where the real total exists. It decides whether
-    //    the session is an over-receive — which is flagged, not refused.
-    const alreadyRows = await ctx.db
-      .select({
-        purchaseItemId: posReceiveItem.purchaseItemId,
-        receivedQty: sql<string>`COALESCE(SUM(${posReceiveItem.qty}), 0)`,
-      })
-      .from(posReceiveItem)
-      .where(inArray(posReceiveItem.purchaseItemId, purchaseItemIds))
-      .groupBy(posReceiveItem.purchaseItemId)
-
-    const evaluation = evaluateSession(
-      session.items.map((item) => ({ purchaseItemId: item.purchaseItemId, qty: item.qty })),
-      purchaseItemRows.map((row) => ({
-        purchaseItemId: String(row.purchaseItemId),
-        orderedQty: Number(row.qty ?? 0),
-      })),
-      alreadyRows.map((row) => ({
-        purchaseItemId: String(row.purchaseItemId),
-        receivedQty: Number(row.receivedQty ?? 0),
-      })),
-    )
-
-    // 5b) Document finances: compute per-line & total (data sourced from PO).
-    //     - item discount prorated against received qty
-    //     - tax follows PO price_include_tax (0 = price excludes tax)
-    //     - all figures rounded to 2 decimals (round half-up) via dec2()
-    const lineFinancials: ReturnType<typeof computeLineFinance>[] = []
-    let itemsTotalAmount = 0
-    for (let index = 0; index < evaluation.lines.length; index += 1) {
-      const line = evaluation.lines[index]!
-      const purchaseItem = byPurchaseItem.get(line.purchaseItemId)!
-      const finance = computeLineFinance({
-        qtyReceived: line.sessionQty,
-        qtyOrdered: Number(purchaseItem.qty ?? 0),
-        amount: Number(purchaseItem.amount ?? 0),
-        discountAmountOrdered: Number(purchaseItem.discountAmount ?? 0),
-      })
-      lineFinancials.push(finance)
-      itemsTotalAmount = dec2(itemsTotalAmount + finance.totalAmount)
-    }
-    const headerFinance = computeHeaderFinance({
-      itemsTotalAmount,
-      discountPercent: Number(purchase.discountPercent ?? 0),
-      taxPercent: Number(purchase.taxPercent ?? 0),
-      priceIncludeTax: Number(purchase.priceIncludeTax ?? 0),
-    })
-
-    // 6) Receive date & document number prefix.
-    const now = ctx.now()
-    const sanitized = sanitizeReceiveDate(session.receiveDate, now)
-    const prefixNumber = buildPrefix(ctx.prefix, sanitized.parsed)
-
-    // 7) Document and all its lines in ONE transaction: a half-written receipt is wrong in
-    //    admin and invisible to the device, which would retry and duplicate it. The lock around
-    //    the transaction serializes the numbering — the counter is MAX(counter) + 1 for the
-    //    month, which two concurrent pushes would otherwise read as the same value.
-    return withNamedLock(`stockops:doc:${prefixNumber}`, async () =>
-      ctx.db.transaction(async (tx) => {
-        // Re-check idempotency inside the lock.
-        const existingInTx = await findExistingReceive(tx, session.sessionId, ctx.pdtAppIdx)
-        if (existingInTx) return buildReplayResult(tx, session, existingInTx)
-
-        const counterRows = rowsOf<Row>(
-          await tx.execute(
-            sql`SELECT COALESCE(MAX(counter), 0) AS max_counter FROM pos_receive WHERE prefix_number = ${prefixNumber}`,
-          ),
-        )
-        const counter = Number(counterRows[0]?.max_counter ?? 0) + 1
-        const number = buildNumber(prefixNumber, counter)
-        const receiveId = ctx.receiveIdGen.next()
-
-        // Due date follows vendor terms (vendor.due_date = number of days).
-        const vendorRows = await tx
-          .select({ dueDate: vendor.dueDate })
-          .from(vendor)
-          .where(eq(vendor.vendorId, vendorId))
-          .limit(1)
-        const dueDays = Number(vendorRows[0]?.dueDate ?? 0)
-        const dueDate = toMysqlDate(
-          dueDays > 0 ? addDays(sanitized.parsed, dueDays) : sanitized.parsed,
-        )
-
-        await tx.insert(posReceive).values({
-          receiveId,
-          status: RECEIVE_STATUS_DRAFT,
-          note: buildSessionNote({
-            sessionId: session.sessionId,
-            deviceId: session.deviceId,
-            userId: session.userId,
-          }),
-          approval1: BigInt(0),
-          approval2: BigInt(0),
-          approval3: BigInt(0),
-          includeTax: purchase.includeTax ?? 0,
-          totalTax: String(headerFinance.totalTax),
-          totalAmount: String(headerFinance.totalAmount),
-          taxPercent: purchase.taxPercent ?? '0',
-          discountPercent: purchase.discountPercent ?? '0',
-          discountTotal: String(headerFinance.discountTotal),
-          paymentType: purchase.paymentType ?? null,
-          locationId: purchase.locationId ?? BigInt(0),
-          userId: BigInt(session.userId),
-          number,
-          counter,
-          vendorId,
-          date: sanitized.value,
-          currencyId: purchase.currencyId ?? null,
-          prefixNumber,
-          purchaseId: BigInt(session.purchaseId),
-          dueDate,
-          invoiceNumber: session.invoiceNumber,
-          doNumber: session.doNumber,
-          type: 1,
-          priceIncludeTax: purchase.priceIncludeTax ?? 0,
-          createdAt: sanitized.value,
-        })
-
-        // Document history for admin system: new incoming receipt created from PDT.
-        await tx.insert(documentHistory).values({
-          documentHistoryId: ctx.docHistoryIdGen.next(),
-          type: 2,
-          userId: BigInt(session.userId),
-          employeeId: BigInt(0),
-          description: `New incoming document ${number} created from PDT device ${session.deviceId}.`,
-          refId: receiveId,
-          date: toMysqlDateTime(now),
-        })
-
-        const vendorItemRows = await resolveServerConv(tx, vendorId, itemIds)
-
-        const resultLines: SyncSessionResult['lines'] = []
-        for (let index = 0; index < evaluation.lines.length; index += 1) {
-          const line = evaluation.lines[index]!
-          const input = session.items[index]!
-          const purchaseItem = byPurchaseItem.get(line.purchaseItemId)!
-          const finance = lineFinancials[index]!
-          const uomPurchaseId = String(purchaseItem.uomId ?? 0)
-          const conv = resolveConvQty(vendorItemRows, {
-            vendorId: String(purchase.vendorId ?? 0),
-            itemMasterId: input.itemMasterId,
-            uomPurchaseId,
-          })
-          const memo = line.overReceive
-            ? buildOverReceiveMemo({
-                orderedQty: line.orderedQty,
-                newTotal: line.newTotal,
-                excess: line.excess,
-              })
-            : null
-
-          await tx.insert(posReceiveItem).values({
-            receiveItemId: ctx.itemIdGen.next(),
-            itemMasterId: BigInt(input.itemMasterId),
-            qty: String(line.sessionQty),
-            totalAmount: String(finance.totalAmount),
-            amount: String(finance.amount),
-            discountAmount: String(finance.discountAmount),
-            deliveryDate: sanitized.value,
-            uomId: stockUomByItem.get(input.itemMasterId) ?? BigInt(0),
-            receiveId,
-            purchaseItemId: BigInt(line.purchaseItemId),
-            expiredDate: toMysqlDate(sanitized.parsed),
-            apCoaId: BigInt(0),
-            type: 0,
-            companyId: purchase.companyId ?? BigInt(0),
-            isBonus: 0,
-            memo,
-            status: null,
-            priceImport: '0.00',
-            transport: '0.00',
-            bea: '0.00',
-            komisi: '0.00',
-            lainLain: '0.00',
-            segment1Id: BigInt(0),
-            convUnit: '1',
-            dis1Percent: '0.00',
-            dis1Val: '0.00',
-            dis2Percent: '0.00',
-            dis2Val: '0.00',
-            dis3Percent: '0.00',
-            dis3Val: '0.00',
-            dis4Percent: '0.00',
-            dis4Val: '0.00',
-            uomPurchaseId: BigInt(uomPurchaseId),
-            qtyPurchase: String(conv.convQty),
-            expiredCheckStatus: 0,
-            expiredCheckId: BigInt(0),
-          })
-
-          resultLines.push(lineResult(input.clientLineId, line, memo))
-          void conv
-        }
-
-        const overCount = resultLines.filter((line) => line.overReceive).length
-        const message =
-          overCount > 0
-            ? `${overCount} item melebihi pesanan dan menunggu persetujuan admin.`
-            : 'Dokumen penerimaan berhasil dikirim.'
-
-        return buildSuccessResult(session, receiveId, number, resultLines, 'OK', message)
-      }),
-    )
+    return writeReceiveDocument(ctx, session, planned.plan)
   })
 }
 
