@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, like, lte, sql } from 'drizzle-orm'
+import { and, eq, gte, inArray, like, lte, or, sql } from 'drizzle-orm'
 import { getDb, withNamedLock, type Database } from '~/server/db/client'
 import { invalidateCache } from '~/server/db/cache'
 import { createLimiter } from '~/server/db/limiter'
@@ -19,7 +19,7 @@ import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
 import { checkCredentialRevocations, UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { buildNumber, buildPrefix } from '~/core/identity/doc-number'
-import { IdGenerator, maxIdForApp, minIdForApp } from '~/core/identity/ids'
+import { composeId, IdGenerator, maxIdForApp, minIdForApp } from '~/core/identity/ids'
 import {
   buildOverReceiveMemo,
   buildSessionNote,
@@ -71,6 +71,16 @@ const sessionLimiter = createLimiter(SYNC_MAX_CONCURRENT_SESSIONS)
  * max_allowed_packet (a row is a few hundred bytes) and still cuts the trips by a factor of 500.
  */
 const RECEIVE_ITEM_INSERT_CHUNK = 500
+
+/**
+ * How far before the start of a push the check inside the transaction still looks for a document
+ * of the same session. Every session that was already stored when the push began is found by the
+ * one lookup at the start of the push (findExistingReceives); what the check inside the
+ * transaction must find is a document stored by ANOTHER push while this one runs. Such a document
+ * has an id minted after this push began. The margin covers clocks of several processes that
+ * differ by a little.
+ */
+const IDEMPOTENCY_WINDOW_MS = 5 * 60_000
 
 type Row = Record<string, unknown>
 
@@ -146,10 +156,13 @@ interface ExistingReceive {
   note: string | null
 }
 
-async function findExistingReceive(
+export async function findExistingReceive(
   db: Database,
   sessionId: string,
   pdtAppIdx: number,
+  // Only documents with an id from here on are looked at. The ids hold the time, so a floor close
+  // to "now" turns a scan of every PDT document into a scan of the newest few.
+  sinceId: bigint = minIdForApp(pdtAppIdx),
 ): Promise<ExistingReceive | null> {
   // Constrain lookup to PDT ID namespace (using PK index) for efficiency,
   // then match sessionId EXACTLY in JS (avoids LIKE wildcard issues).
@@ -163,7 +176,7 @@ async function findExistingReceive(
     .from(posReceive)
     .where(
       and(
-        gte(posReceive.receiveId, minIdForApp(pdtAppIdx)),
+        gte(posReceive.receiveId, sinceId),
         lte(posReceive.receiveId, maxIdForApp(pdtAppIdx)),
         like(posReceive.note, pattern),
       ),
@@ -176,6 +189,52 @@ async function findExistingReceive(
     }
   }
   return null
+}
+
+/**
+ * Which of these sessions are already stored, answered with ONE scan instead of one per session.
+ * The note of a document has no index, so every lookup reads all PDT documents; a push of 200
+ * sessions used to mean 400 of those scans (measured on 200 thousand documents: about 5 seconds
+ * for each scan, and about 5 seconds for this one query with all 200 patterns).
+ *
+ * A pattern ends with ";" so an id never matches a longer one, and escapeLike keeps "%" and "_"
+ * literal. The exact match is made again in JS, as in findExistingReceive.
+ */
+export async function findExistingReceives(
+  db: Database,
+  sessionIds: string[],
+  pdtAppIdx: number,
+): Promise<Map<string, ExistingReceive>> {
+  const wanted = new Set(sessionIds)
+  const found = new Map<string, ExistingReceive>()
+  if (wanted.size === 0) return found
+
+  const patterns = [...wanted].map((id) =>
+    like(posReceive.note, `%${NOTE_SESSION_PREFIX}${escapeLike(id)};%`),
+  )
+  const rows = await db
+    .select({
+      receiveId: posReceive.receiveId,
+      number: posReceive.number,
+      note: posReceive.note,
+    })
+    .from(posReceive)
+    .where(
+      and(
+        gte(posReceive.receiveId, minIdForApp(pdtAppIdx)),
+        lte(posReceive.receiveId, maxIdForApp(pdtAppIdx)),
+        or(...patterns),
+      ),
+    )
+    .limit(Math.max(200, wanted.size * 5))
+
+  for (const row of rows) {
+    const id = extractSessionId(row.note)
+    if (id !== null && wanted.has(id) && !found.has(id)) {
+      found.set(id, { receiveId: row.receiveId, number: row.number, note: row.note })
+    }
+  }
+  return found
 }
 
 async function readReceiveItems(db: Database, receiveId: bigint) {
@@ -455,7 +514,18 @@ async function planSession(ctx: SyncContext, session: ReceiveSessionInput): Prom
       receivedQty: sql<string>`COALESCE(SUM(${posReceiveItem.qty}), 0)`,
     })
     .from(posReceiveItem)
-    .where(inArray(posReceiveItem.purchaseItemId, purchaseItemIds))
+    // The item is filtered too, although the PO lines alone select the same rows: pos_receive_item
+    // has an index on item_master_id and none on purchase_item_id, and with it the query reads a
+    // few rows instead of the whole table (measured: 12 ms instead of 4 s on 600 thousand lines).
+    // This assumes that a receipt line carries the item of its PO line. Step 3 guarantees it for
+    // every document this app writes; for documents of the admin system the owner checks it once
+    // on the real data (see docs/invariants/sync-concurrency.md).
+    .where(
+      and(
+        inArray(posReceiveItem.purchaseItemId, purchaseItemIds),
+        inArray(posReceiveItem.itemMasterId, itemIds),
+      ),
+    )
     .groupBy(posReceiveItem.purchaseItemId)
 
   const evaluation = evaluateSession(
@@ -528,6 +598,7 @@ async function writeReceiveDocument(
   ctx: SyncContext,
   session: ReceiveSessionInput,
   plan: SessionPlan,
+  idempotencyFloorId: bigint,
 ): Promise<SyncSessionResult> {
   const {
     purchase,
@@ -546,7 +617,12 @@ async function writeReceiveDocument(
   return withNamedLock(`stockops:doc:${prefixNumber}`, async () =>
     ctx.db.transaction(async (tx) => {
       // Re-check idempotency inside the lock.
-      const existingInTx = await findExistingReceive(tx, session.sessionId, ctx.pdtAppIdx)
+      const existingInTx = await findExistingReceive(
+        tx,
+        session.sessionId,
+        ctx.pdtAppIdx,
+        idempotencyFloorId,
+      )
       if (existingInTx) return buildReplayResult(tx, session, existingInTx)
 
       const counterRows = rowsOf<Row>(
@@ -710,21 +786,23 @@ async function writeReceiveDocument(
 async function processSession(
   ctx: SyncContext,
   session: ReceiveSessionInput,
+  alreadyStored: ExistingReceive | null,
+  idempotencyFloorId: bigint,
 ): Promise<SyncSessionResult> {
   const sessionLockName = `stockops:sess:${session.sessionId}`
 
   return withNamedLock(sessionLockName, async () => {
     // 1) Has this session already been stored? A device whose answer never arrived retries the
     //    same session, so the session marker in pos_receive.note is looked up first and the
-    //    existing document replayed. Checked a second time inside the transaction in
-    //    writeReceiveDocument, because this read races with a concurrent push of the same session.
-    const existing = await findExistingReceive(ctx.db, session.sessionId, ctx.pdtAppIdx)
-    if (existing) return buildReplayResult(ctx.db, session, existing)
+    //    existing document replayed. `alreadyStored` is the answer of the one lookup that
+    //    syncPush made for the whole push. A session stored by another push after that lookup is
+    //    found by the check inside the transaction in writeReceiveDocument.
+    if (alreadyStored) return buildReplayResult(ctx.db, session, alreadyStored)
 
     const planned = await planSession(ctx, session)
     if (!planned.ok) return planned.result
 
-    return writeReceiveDocument(ctx, session, planned.plan)
+    return writeReceiveDocument(ctx, session, planned.plan, idempotencyFloorId)
   })
 }
 
@@ -765,11 +843,31 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
     }
   }
 
+  // One lookup for every session of the push. A failure here fails the whole push, on purpose:
+  // carrying on without it would store a session twice.
+  const alreadyStored = await findExistingReceives(
+    ctx.db,
+    input.sessions.map((session) => session.sessionId),
+    ctx.pdtAppIdx,
+  )
+  const idempotencyFloorId = composeId(
+    ctx.pdtAppIdx,
+    Math.max(0, startedAt - IDEMPOTENCY_WINDOW_MS),
+    0,
+  )
+
   const results: SyncSessionResult[] = []
   let waitedMs = 0
   for (const session of input.sessions) {
     try {
-      const ran = await sessionLimiter.run(() => processSession(ctx, session))
+      const ran = await sessionLimiter.run(() =>
+        processSession(
+          ctx,
+          session,
+          alreadyStored.get(session.sessionId) ?? null,
+          idempotencyFloorId,
+        ),
+      )
       const result = ran.value
       waitedMs += ran.waitedMs
       results.push(result)
