@@ -6,7 +6,8 @@ import { currentRequestId } from '~/server/logging/log-context'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
 import { UNAUTHORIZED_MESSAGE, assertAuthorizedDevice } from '~/server/services/auth-service'
-import { overReceiveWorklist, syncPush } from '~/server/services/sync-service'
+import { overReceiveWorklist } from '~/server/services/over-receive-worklist'
+import { syncPush } from '~/server/services/sync-service'
 
 /**
  * Pushes finalized sessions into the central database. Device authorization is checked inside

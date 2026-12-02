@@ -324,7 +324,3 @@ export function getOfflineDb(): StockOpsDb {
   }
   return offlineDbInstance
 }
-
-export function createTestDb(name: string): StockOpsDb {
-  return new StockOpsDb(name)
-}

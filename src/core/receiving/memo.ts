@@ -30,10 +30,6 @@ export function buildSessionNote(input: SessionNote): string {
   return `${NOTE_SESSION_PREFIX}${input.sessionId};DEV=${input.deviceId};USR=${input.userId}`
 }
 
-export function hasSessionMarker(note: string | null | undefined): boolean {
-  return typeof note === 'string' && note.includes(NOTE_SESSION_PREFIX)
-}
-
 export function parseSessionNote(note: string | null | undefined): SessionNote | null {
   if (typeof note !== 'string') return null
   const start = note.indexOf(NOTE_SESSION_PREFIX)

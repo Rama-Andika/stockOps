@@ -29,7 +29,7 @@ export const DB_POOL_LIMIT = 15
  * driver hands back BIGINT ids as JavaScript numbers, which silently rounds away their last
  * digits. The corruption is invisible at the call site — the id simply stops matching any row.
  */
-export function createMysqlPool(database: string = serverEnv.database): mysql.Pool {
+function createMysqlPool(database: string = serverEnv.database): mysql.Pool {
   return mysql.createPool({
     host: serverEnv.host,
     port: serverEnv.port,
@@ -113,20 +113,5 @@ export async function withNamedLock<T>(
     } finally {
       connection.release()
     }
-  }
-}
-
-/** Runs fn with a specific database (schema); used by scripts & tests. */
-export async function withDatabase<T>(
-  database: string,
-  fn: (db: Database, pool: mysql.Pool) => Promise<T>,
-): Promise<T> {
-  assertDistinctAppIdx()
-  const pool = createMysqlPool(database)
-  const db = drizzle(pool, { schema, mode: 'default' })
-  try {
-    return await fn(db, pool)
-  } finally {
-    await pool.end()
   }
 }

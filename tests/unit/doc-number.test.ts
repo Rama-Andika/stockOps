@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  buildNumber,
-  buildPrefix,
-  docPeriod,
-  pad2,
-  parseDocNumber,
-} from '~/core/identity/doc-number'
+import { buildNumber, buildPrefix, docPeriod, pad2 } from '~/core/identity/doc-number'
 
 describe('doc-number', () => {
   it('pad2', () => {
@@ -33,17 +27,6 @@ describe('doc-number', () => {
   it('menolak counter < 1', () => {
     expect(() => buildNumber('IN0426', 0)).toThrow()
     expect(() => buildNumber('IN0426', -1)).toThrow()
-  })
-
-  it('parseDocNumber membalik nomor admin nyata', () => {
-    expect(parseDocNumber('IN10250002')).toEqual({ prefixNumber: 'IN1025', counter: 2 })
-    expect(parseDocNumber('PO10250001')).toEqual({ prefixNumber: 'PO1025', counter: 1 })
-    expect(parseDocNumber('tidak-valid')).toBeNull()
-  })
-
-  it('round-trip build -> parse', () => {
-    const number = buildNumber(buildPrefix('IN', new Date(2026, 3, 1)), 17)
-    expect(parseDocNumber(number)).toEqual({ prefixNumber: 'IN0426', counter: 17 })
   })
 
   it('menolak nomor dokumen yang melebihi 20 karakter', () => {

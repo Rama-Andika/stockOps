@@ -36,10 +36,9 @@ export function useSessionData(sessionId: string) {
   const items = useLive(
     async () => {
       if (itemIds.length === 0) return {}
-      const entries = await Promise.all(
-        itemIds.map(async (id) => [id, await localRepo.getItemMaster(id)] as const),
-      )
-      return Object.fromEntries(entries) as Record<
+      // One read for all of them: this runs again for EVERY new item scanned.
+      const masters = await localRepo.getItemMasters(itemIds)
+      return Object.fromEntries(itemIds.map((id) => [id, masters.get(id)])) as Record<
         string,
         { name: string; code: string | null } | undefined
       >

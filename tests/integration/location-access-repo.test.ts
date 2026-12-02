@@ -305,4 +305,19 @@ describe('LocalRepository: location access', () => {
     expect(result.total).toBe(1)
     expect(result.rows.map((r) => r.purchaseId)).toEqual(['P2'])
   })
+
+  it('markPurchasesPulled menyalakan ketiganya sekaligus: stale 0, cakupan terkini, waktu tarik', async () => {
+    await repo.setUserLocations('U1', [LOC_1])
+    await repo.setMeta(PURCHASES_STALE_META_KEY, '1')
+    expect(await repo.isPullCoverageCurrent()).toBe(false)
+    expect(await repo.getMeta(PURCHASES_PULLED_AT_META_KEY)).toBeNull()
+
+    await repo.markPurchasesPulled()
+
+    expect(await repo.getMeta(PURCHASES_STALE_META_KEY)).toBe('0')
+    expect(await repo.isPullCoverageCurrent()).toBe(true)
+    const pulledAt = await repo.getMeta(PURCHASES_PULLED_AT_META_KEY)
+    expect(Number.isFinite(Date.parse(pulledAt ?? ''))).toBe(true)
+    expect(await repo.isPurchaseListFresh(60_000)).toBe(true)
+  })
 })

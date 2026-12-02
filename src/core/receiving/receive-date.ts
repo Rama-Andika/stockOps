@@ -20,7 +20,7 @@ export function toLocalDateTime(date: Date): string {
   )
 }
 
-export function parseReceiveDate(raw: string | null | undefined): Date | null {
+function parseReceiveDate(raw: string | null | undefined): Date | null {
   if (!raw) return null
   const text = raw.trim().replace(' ', 'T')
   const parsed = new Date(text)

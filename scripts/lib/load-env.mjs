@@ -18,6 +18,18 @@ export function normalizeMode(mode) {
 }
 
 /**
+ * Whether a mode is a plain name: lowercase letters, digits and dashes, starting with a letter.
+ * A mode ends up in file names (.env.<mode>) and in a shell command (scripts/build.mjs), so
+ * anything else, a space or ";" or "&" for instance, must be refused before it gets that far.
+ *
+ * @param {string} mode
+ * @returns {boolean}
+ */
+export function isSafeMode(mode) {
+  return typeof mode === 'string' && /^[a-z][a-z0-9-]{0,30}$/.test(mode)
+}
+
+/**
  * Extracts target mode from CLI arguments, environment variables, or fallback.
  * Checks for:
  * 1. `--mode <value>` or `--mode=<value>`

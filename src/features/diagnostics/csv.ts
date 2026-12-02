@@ -11,8 +11,8 @@ import type { DiagnosticsExport } from '~/features/diagnostics/read'
  * without the BOM it guesses the encoding and turns vendor names into mojibake.
  */
 export const CSV_SEPARATOR = ';'
-export const CSV_EOL = '\r\n'
-export const CSV_BOM = '\uFEFF'
+const CSV_EOL = '\r\n'
+const CSV_BOM = '\uFEFF'
 
 export const CSV_COLUMNS = [
   'tipe',

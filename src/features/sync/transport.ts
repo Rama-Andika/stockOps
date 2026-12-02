@@ -24,6 +24,8 @@ export interface SyncTransport {
     offset: number
     limit: number
     credentials: CredentialFingerprint[]
+    /** Keyset paging: the key of the last row already received. Absent for the first chunk. */
+    after?: string
   }): Promise<PullResult>
   push(input: PushInput): Promise<PushResult>
 }

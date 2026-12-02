@@ -3,7 +3,6 @@ import {
   buildOverReceiveMemo,
   buildSessionNote,
   extractSessionId,
-  hasSessionMarker,
   isOverReceiveMemo,
   parseOverReceiveMemo,
   parseSessionNote,
@@ -18,7 +17,6 @@ describe('session note (kunci idempotensi)', () => {
   })
 
   it('mengandung penanda & bisa dibalik', () => {
-    expect(hasSessionMarker(note)).toBe(true)
     expect(parseSessionNote(note)).toEqual({
       sessionId: '8f14e45f-ea3d-4b7a-9c1e-0123456789ab',
       deviceId: 'device-abc',
@@ -28,8 +26,6 @@ describe('session note (kunci idempotensi)', () => {
   })
 
   it('mengembalikan null untuk note tanpa penanda', () => {
-    expect(hasSessionMarker('')).toBe(false)
-    expect(hasSessionMarker(null)).toBe(false)
     expect(parseSessionNote('catatan biasa admin')).toBeNull()
     expect(extractSessionId(null)).toBeNull()
   })

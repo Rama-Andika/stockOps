@@ -322,10 +322,11 @@ tidak bisa login maupun bekerja offline; layar login menampilkan peringatan.
 **Aturan konfigurasi**
 
 - HTTPS hanya tersedia lewat `npm start` (bukan `npm run dev`).
-- `TLS_CERT_FILE` dan `TLS_KEY_FILE` harus diisi **bersamaan** di environment shell. `scripts/serve.mjs`
-  membaca environment sebelum `.env` dimuat, jadi `TLS_*` dan `PORT` **tidak** berlaku bila ditulis di `.env`.
-  Sebaliknya `DB_*` dan `CREDENTIAL_HMAC_SECRET` boleh di `.env` (dibaca dari folder tempat `npm start`
-  dijalankan; nilai yang sudah diset di shell menang atas `.env`).
+- `TLS_CERT_FILE` dan `TLS_KEY_FILE` harus diisi **bersamaan**. `scripts/serve.mjs` memuat berkas env
+  (`.env.<mode>.local`, `.env.<mode>`, `.env.local`, `.env`, `stockops.env`) lebih dulu, baru membaca `TLS_*` dan
+  `PORT`, jadi keduanya boleh ditulis di berkas env maupun di environment shell. Nilai yang sudah diset di shell
+  menang atas berkas env, dan `DB_*` serta `CREDENTIAL_HMAC_SECRET` mengikuti aturan yang sama (dibaca dari folder
+  tempat `npm start` dijalankan).
 - Bila hanya salah satu variabel `TLS_*` yang diisi, atau file tidak terbaca (path salah, tanpa hak akses,
   atau private key memakai passphrase), server **berhenti** dengan pesan `[serve] ...` di konsol dan **tidak**
   jatuh ke http. Perbaiki path/isi variabel lalu jalankan ulang.

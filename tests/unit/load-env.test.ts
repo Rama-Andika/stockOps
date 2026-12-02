@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 // @ts-expect-error - ESM script without TypeScript declarations
-import { normalizeMode, resolveMode } from '../../scripts/lib/load-env.mjs'
+import { isSafeMode, normalizeMode, resolveMode } from '../../scripts/lib/load-env.mjs'
 
 describe('load-env helper', () => {
   describe('normalizeMode', () => {
@@ -59,6 +59,37 @@ describe('load-env helper', () => {
       expect(resolveMode('production')).toBe('production')
 
       process.argv = originalArgv
+    })
+  })
+
+  describe('isSafeMode', () => {
+    it('menerima nama mode biasa', () => {
+      for (const mode of ['production', 'staging', 'development', 'custom-client', 'a1']) {
+        expect(isSafeMode(mode), mode).toBe(true)
+      }
+    })
+
+    it('menolak karakter yang berbahaya di shell atau nama berkas', () => {
+      for (const mode of [
+        'x; calc',
+        'x && dir',
+        'a b',
+        '../prod',
+        'prod|x',
+        '$(id)',
+        'Production',
+        '1prod',
+        '-prod',
+        '',
+        'a'.repeat(32),
+      ]) {
+        expect(isSafeMode(mode), mode).toBe(false)
+      }
+    })
+
+    it('menolak nilai yang bukan teks', () => {
+      expect(isSafeMode(undefined as unknown as string)).toBe(false)
+      expect(isSafeMode(null as unknown as string)).toBe(false)
     })
   })
 })

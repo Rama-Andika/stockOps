@@ -29,7 +29,7 @@ import { useScrollContainer } from '~/ui/virtual/scroll-container'
  *
  * Nothing here measures a row. See ui/virtual/row-metrics.ts for why, and for what that costs.
  */
-export const VIRTUAL_THRESHOLD = 60
+const VIRTUAL_THRESHOLD = 60
 
 /** Rows rendered beyond each edge of the viewport. Kept small: a PDT CPU pays for every one. */
 const OVERSCAN = 4

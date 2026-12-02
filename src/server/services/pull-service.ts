@@ -30,6 +30,25 @@ function inLocations(scope: PullScope) {
   return sql`p.location_id IN (${sql.join(ids, sql`, `)})`
 }
 
+/**
+ * One page request. `limit` is how many rows to FETCH: a keyset page asks for one more than the
+ * device wants, and that extra row is only there to say "there is more".
+ */
+interface Page {
+  offset: number
+  limit: number
+  /** Key of the last row the device has; `null` pages by `offset` (and counts, for `total`). */
+  after: string | null
+}
+
+/**
+ * ` AND <column> > <after>` for a keyset page, nothing for an `OFFSET` page. `column` is always a
+ * literal written in this file, never input, which is why it may go in as raw SQL.
+ */
+function afterClause(column: string, page: Page) {
+  return page.after === null ? sql`` : sql` AND ${sql.raw(column)} > ${BigInt(page.after)}`
+}
+
 function nullableStr(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value)
 }
@@ -88,12 +107,7 @@ interface Chunk {
   total: number
 }
 
-async function loadPurchases(
-  db: Database,
-  offset: number,
-  limit: number,
-  scope: PullScope,
-): Promise<Chunk> {
+async function loadPurchases(db: Database, page: Page, scope: PullScope): Promise<Chunk> {
   if (scope.locationIds.length === 0) return { rows: [], total: 0 }
   const rows = rowsOf<Row>(
     await db.execute(sql`
@@ -102,28 +116,26 @@ async function loadPurchases(
              p.location_id, p.user_id, p.company_id, p.purch_date, p.total_amount
       FROM pos_purchase p
       LEFT JOIN vendor v ON v.vendor_id = p.vendor_id
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
+      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}${afterClause('p.purchase_id', page)}
       ORDER BY p.purchase_id
-      LIMIT ${limit} OFFSET ${offset}
+      LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
-  const total = await count(
-    db,
-    sql`
-      SELECT COUNT(*) AS total
-      FROM pos_purchase p
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
-    `,
-  )
+  const total =
+    page.after === null
+      ? await count(
+          db,
+          sql`
+            SELECT COUNT(*) AS total
+            FROM pos_purchase p
+            WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
+          `,
+        )
+      : 0
   return { rows, total }
 }
 
-async function loadPurchaseItems(
-  db: Database,
-  offset: number,
-  limit: number,
-  scope: PullScope,
-): Promise<Chunk> {
+async function loadPurchaseItems(db: Database, page: Page, scope: PullScope): Promise<Chunk> {
   if (scope.locationIds.length === 0) return { rows: [], total: 0 }
   const received = await getReceivedAggregate(db)
   const rows = rowsOf<Row>(
@@ -131,20 +143,23 @@ async function loadPurchaseItems(
       SELECT pi.purchase_item_id, pi.purchase_id, pi.item_master_id, pi.qty, pi.uom_id
       FROM pos_purchase_item pi
       JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
+      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}${afterClause('pi.purchase_item_id', page)}
       ORDER BY pi.purchase_item_id
-      LIMIT ${limit} OFFSET ${offset}
+      LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
-  const total = await count(
-    db,
-    sql`
-      SELECT COUNT(*) AS total
-      FROM pos_purchase_item pi
-      JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
-      WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
-    `,
-  )
+  const total =
+    page.after === null
+      ? await count(
+          db,
+          sql`
+            SELECT COUNT(*) AS total
+            FROM pos_purchase_item pi
+            JOIN pos_purchase p ON p.purchase_id = pi.purchase_id
+            WHERE p.status = ${PULLABLE_PURCHASE_STATUS} AND ${inLocations(scope)}
+          `,
+        )
+      : 0
   // receivedQty is retrieved from aggregate cache (not per row) to keep it fast.
   for (const row of rows) {
     row.received_qty = received.get(str(row.purchase_item_id)) ?? '0.00'
@@ -152,76 +167,92 @@ async function loadPurchaseItems(
   return { rows, total }
 }
 
-async function loadItems(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadItems(db: Database, page: Page): Promise<Chunk> {
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT item_master_id, code, barcode, barcode_2, barcode_3, name,
              uom_stock_id, uom_purchase_id
       FROM pos_item_master
-      WHERE is_active = 1
+      WHERE is_active = 1${afterClause('item_master_id', page)}
       ORDER BY item_master_id
-      LIMIT ${limit} OFFSET ${offset}
+      LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
-  const total = await count(
-    db,
-    sql`SELECT COUNT(*) AS total FROM pos_item_master WHERE is_active = 1`,
-  )
+  const total =
+    page.after === null
+      ? await count(db, sql`SELECT COUNT(*) AS total FROM pos_item_master WHERE is_active = 1`)
+      : 0
   return { rows, total }
 }
 
-async function loadUnits(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadUnits(db: Database, page: Page): Promise<Chunk> {
   const rows = rowsOf<Row>(
     await db.execute(sql`
-      SELECT uom_id, unit FROM pos_unit ORDER BY uom_id LIMIT ${limit} OFFSET ${offset}
+      SELECT uom_id, unit FROM pos_unit
+      WHERE 1 = 1${afterClause('uom_id', page)}
+      ORDER BY uom_id
+      LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
-  const total = await count(db, sql`SELECT COUNT(*) AS total FROM pos_unit`)
+  const total =
+    page.after === null ? await count(db, sql`SELECT COUNT(*) AS total FROM pos_unit`) : 0
   return { rows, total }
 }
 
-async function loadVendors(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadVendors(db: Database, page: Page): Promise<Chunk> {
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT vendor_id, code, name, due_date
       FROM vendor
+      WHERE 1 = 1${afterClause('vendor_id', page)}
       ORDER BY vendor_id
-      LIMIT ${limit} OFFSET ${offset}
+      LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
-  const total = await count(db, sql`SELECT COUNT(*) AS total FROM vendor`)
+  const total = page.after === null ? await count(db, sql`SELECT COUNT(*) AS total FROM vendor`) : 0
   return { rows, total }
 }
 
-async function loadVendorItems(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadVendorItems(db: Database, page: Page): Promise<Chunk> {
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT vendor_item_id, vendor_id, item_master_id, uom_purchase, conv_qty
       FROM pos_vendor_item
+      WHERE 1 = 1${afterClause('vendor_item_id', page)}
       ORDER BY vendor_item_id
-      LIMIT ${limit} OFFSET ${offset}
+      LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
-  const total = await count(db, sql`SELECT COUNT(*) AS total FROM pos_vendor_item`)
+  const total =
+    page.after === null ? await count(db, sql`SELECT COUNT(*) AS total FROM pos_vendor_item`) : 0
   return { rows, total }
 }
 
-async function loadLocations(db: Database, offset: number, limit: number): Promise<Chunk> {
+async function loadLocations(db: Database, page: Page): Promise<Chunk> {
+  // `0n` for an OFFSET page keeps the old filter (location_id > 0); a keyset page starts after its key.
+  const firstAfter = BigInt(page.after ?? '0')
   const rows = await db
     .select({ locationId: segmentDetail.locationId, name: sql<string>`MIN(${segmentDetail.name})` })
     .from(segmentDetail)
     .innerJoin(segment, eq(segment.segmentId, segmentDetail.segmentId))
-    .where(and(onlyLocationSegment(), gt(segmentDetail.locationId, 0n)))
+    .where(and(onlyLocationSegment(), gt(segmentDetail.locationId, firstAfter)))
     .groupBy(segmentDetail.locationId)
     .orderBy(segmentDetail.locationId)
-    .limit(limit)
-    .offset(offset)
-  const totals = await db
-    .select({ total: sql<number>`COUNT(DISTINCT ${segmentDetail.locationId})` })
-    .from(segmentDetail)
-    .innerJoin(segment, eq(segment.segmentId, segmentDetail.segmentId))
-    .where(and(onlyLocationSegment(), gt(segmentDetail.locationId, 0n)))
-  return { rows: rows as unknown as Row[], total: Number(totals[0]?.total ?? 0) }
+    .limit(page.limit)
+    .offset(page.offset)
+  const total =
+    page.after === null
+      ? Number(
+          (
+            await db
+              .select({ total: sql<number>`COUNT(DISTINCT ${segmentDetail.locationId})` })
+              .from(segmentDetail)
+              .innerJoin(segment, eq(segment.segmentId, segmentDetail.segmentId))
+              .where(and(onlyLocationSegment(), gt(segmentDetail.locationId, 0n)))
+          )[0]?.total ?? 0,
+        )
+      : 0
+  return { rows: rows as unknown as Row[], total }
 }
 
 function mapRow(kind: PullKind, row: Row): Record<string, PullCell> {
@@ -283,10 +314,7 @@ function mapRow(kind: PullKind, row: Row): Record<string, PullCell> {
   }
 }
 
-const LOADERS: Record<
-  PullKind,
-  (db: Database, offset: number, limit: number, scope: PullScope) => Promise<Chunk>
-> = {
+const LOADERS: Record<PullKind, (db: Database, page: Page, scope: PullScope) => Promise<Chunk>> = {
   purchases: loadPurchases,
   purchaseItems: loadPurchaseItems,
   items: loadItems,
@@ -296,6 +324,17 @@ const LOADERS: Record<
   locations: loadLocations,
 }
 
+/** The field of a mapped row that is the paging key (the same column the query orders by). */
+const KEY_FIELD: Record<PullKind, string> = {
+  purchases: 'purchaseId',
+  purchaseItems: 'purchaseItemId',
+  items: 'itemMasterId',
+  units: 'uomId',
+  vendors: 'vendorId',
+  vendorItems: 'vendorItemId',
+  locations: 'locationId',
+}
+
 /**
  * One chunk of a download, for master data as well as for receivable POs. Chunked because a
  * first pull covers around 50k master items, far more than one response can carry over a
@@ -303,6 +342,12 @@ const LOADERS: Record<
  *
  * Sent POs (and their items) are limited to `scope.locationIds` and status CHECKED; an empty
  * scope sends no PO at all. Other kinds (master data) are not filtered by location.
+ *
+ * Two ways to page. Without `after` it pages by `offset` and counts, exactly as before; this is
+ * what an older device sends. With `after` (the key of the last row the device has) it pages by key:
+ * no OFFSET to skip over (the cost of a chunk no longer grows with its position) and no COUNT. Keyset
+ * is also the only way that cannot lose a row when the ERP deactivates or deletes one in the middle
+ * of a download, which shifts every later OFFSET by one.
  */
 export async function pullChunk(
   kind: PullKind,
@@ -310,19 +355,45 @@ export async function pullChunk(
   limit: number,
   scope: PullScope,
   db: Database = getDb(),
+  after: string | null = null,
 ): Promise<PullResult> {
   const loader = LOADERS[kind]
   if (!loader) throw new Error(`Jenis pull tidak dikenal: ${kind}`)
-  const { rows, total } = await loader(db, offset, limit, scope)
-  const mapped = rows.map((row) => mapRow(kind, row))
+  const keyset = after !== null
+  // A keyset page fetches one row more than asked: its presence is the only "there is more" signal.
+  const page: Page = {
+    offset: keyset ? 0 : offset,
+    limit: keyset ? limit + 1 : limit,
+    after,
+  }
+  const { rows, total } = await loader(db, page, scope)
+  const kept = keyset && rows.length > limit ? rows.slice(0, limit) : rows
+  const mapped = kept.map((row) => mapRow(kind, row))
+  const last = mapped[mapped.length - 1]
+  const lastKey = last === undefined ? null : String(last[KEY_FIELD[kind]])
+  const pulledAt = new Date().toISOString()
+
+  if (keyset) {
+    return {
+      kind,
+      offset: 0,
+      nextOffset: null,
+      nextAfter: rows.length > limit ? lastKey : null,
+      total, // 0: a keyset page does not count
+      rows: mapped,
+      pulledAt,
+    }
+  }
   const nextOffset = offset + mapped.length
+  const hasMore = !(mapped.length === 0 || nextOffset >= total)
   return {
     kind,
     offset,
-    nextOffset: mapped.length === 0 || nextOffset >= total ? null : nextOffset,
+    nextOffset: hasMore ? nextOffset : null,
+    nextAfter: hasMore ? lastKey : null,
     total,
     rows: mapped,
-    pulledAt: new Date().toISOString(),
+    pulledAt,
   }
 }
 
@@ -335,7 +406,7 @@ const SCOPED_KINDS: readonly PullKind[] = ['purchases', 'purchaseItems']
  * and each of them must find their own POs offline; the device then narrows the list per signed-in
  * user. Throws the "not authenticated" error when no cached credential is valid any more.
  */
-export async function resolvePullScope(
+async function resolvePullScope(
   credentials: PullInput['credentials'],
   db: Database = getDb(),
 ): Promise<PullScope> {
@@ -357,5 +428,5 @@ export async function pullForDevice(input: PullInput, db: Database = getDb()): P
   } else {
     await assertAuthorizedDevice(input.credentials, db)
   }
-  return pullChunk(input.kind, input.offset, input.limit, scope, db)
+  return pullChunk(input.kind, input.offset, input.limit, scope, db, input.after ?? null)
 }

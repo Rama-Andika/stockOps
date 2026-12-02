@@ -7,6 +7,6 @@ import { startFileLogging } from './file-destination'
  * here for the same reason it is in src/server/env.ts: LOG_* values in a local .env must be in the
  * environment before the file logging reads them.
  */
-export { createLogger, type Logger } from './logger-core'
+export { createLogger } from './logger-core'
 
 startFileLogging()

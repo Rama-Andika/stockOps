@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  IdGenerator,
-  TWO_POW_56,
-  composeId,
-  decomposeId,
-  maxIdForApp,
-  minIdForApp,
-} from '~/core/identity/ids'
+import { IdGenerator, TWO_POW_56, composeId, maxIdForApp, minIdForApp } from '~/core/identity/ids'
 
 describe('ids', () => {
   it('mengikuti rumus admin: (millis + 2^56*appIdx)*10 + digit', () => {
@@ -19,11 +12,6 @@ describe('ids', () => {
     // Real receive_id from demo database: 720593690680598725
     const id = composeId(1, 1_775_030_131_936, 5)
     expect(id.toString()).toBe('720593690680598725')
-  })
-
-  it('decompose mengembalikan komponen asli', () => {
-    const id = composeId(2, 1_800_000_000_000, 3)
-    expect(decomposeId(id)).toEqual({ appIdx: 2, millis: 1_800_000_000_000, digit: 3 })
   })
 
   it('namespace appIdx 2 tidak mungkin bertabrakan dengan appIdx 1', () => {
@@ -62,24 +50,6 @@ describe('ids', () => {
       for (let i = 1; i < all.length; i += 1) {
         expect(all[i]! > all[i - 1]!).toBe(true)
       }
-    })
-
-    it('memakai appIdx yang diberikan', () => {
-      const gen = new IdGenerator(
-        2,
-        () => 1_000,
-        () => 0,
-      )
-      expect(decomposeId(gen.next()).appIdx).toBe(2)
-    })
-
-    it('digit acak tetap 0..9', () => {
-      const gen = new IdGenerator(
-        2,
-        () => 1_000,
-        () => 0.999999,
-      )
-      expect(decomposeId(gen.next()).digit).toBe(9)
     })
   })
 })

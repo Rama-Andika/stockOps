@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeQtyPurchase, resolveConvQty, type VendorItemRow } from '~/core/receiving/uom'
+import { resolveConvQty, type VendorItemRow } from '~/core/receiving/uom'
 
 const VENDOR = '6000940'
 const ITEM = '4022854'
@@ -48,16 +48,5 @@ describe('resolveConvQty', () => {
       { vendorId: VENDOR, itemMasterId: ITEM, uomPurchaseId: KARTON },
     )
     expect(result).toEqual({ convQty: 1, found: false, source: 'default' })
-  })
-})
-
-describe('computeQtyPurchase', () => {
-  it('contoh PRD: 1 karton x conv 12 = 12 pcs', () => {
-    expect(computeQtyPurchase(1, 12)).toBe(12)
-  })
-
-  it('membulatkan ke 2 desimal', () => {
-    expect(computeQtyPurchase(0.333, 3)).toBe(1)
-    expect(computeQtyPurchase(1.005, 100)).toBe(100.5)
   })
 })

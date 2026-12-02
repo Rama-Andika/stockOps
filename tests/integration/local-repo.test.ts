@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { StockOpsDb } from '~/data/local-db'
 import { LocalRepository } from '~/data/local-repo'
-import { SESSION_STATUS, PROGRESS_STATUS } from '~/core/contracts/constants'
+import { SESSION_STATUS, PROGRESS_STATUS, type SessionStatus } from '~/core/contracts/constants'
 import { expiryFrom } from '~/features/auth/offline-auth'
 import { canEditSession, ownerName } from '~/features/receiving/logic/session-owner'
 
@@ -823,5 +823,111 @@ describe('LocalRepository (Dexie)', () => {
       await repo.markFailed(s.sessionId, 'err', 'SERVER_ERROR')
       expect(await repo.outboxSessions({ respectAccessBackoff: true })).toHaveLength(1)
     })
+  })
+})
+
+describe('pembacaan dan penandaan massal untuk antrean kirim', () => {
+  it('getPurchasesById mengembalikan PO yang ada dan melewati yang tidak ada', async () => {
+    const found = await repo.getPurchasesById(['P1', 'P1', 'P-TIDAK-ADA'])
+
+    expect([...found.keys()]).toEqual(['P1'])
+    expect(found.get('P1')?.number).toBe('PO10250001')
+  })
+
+  it('getPurchasesById dengan daftar kosong mengembalikan map kosong', async () => {
+    expect((await repo.getPurchasesById([])).size).toBe(0)
+  })
+
+  it('markSyncingMany menandai semua sesi yang ada dan memperbarui updatedAt', async () => {
+    const a = await repo.createSession({ purchaseId: 'P1', userId: 'U1', deviceId: 'D1' })
+    const b = await repo.createSession({ purchaseId: 'P1', userId: 'U1', deviceId: 'D1' })
+    const untouched = await repo.createSession({ purchaseId: 'P1', userId: 'U1', deviceId: 'D1' })
+    const before = (await repo.getSession(a.sessionId))?.updatedAt
+    await new Promise((resolve) => setTimeout(resolve, 5))
+
+    await repo.markSyncingMany([a.sessionId, b.sessionId, 'tidak-ada'])
+
+    expect((await repo.getSession(a.sessionId))?.status).toBe('SYNCING')
+    expect((await repo.getSession(b.sessionId))?.status).toBe('SYNCING')
+    expect((await repo.getSession(untouched.sessionId))?.status).toBe('RUNNING')
+    expect((await repo.getSession(a.sessionId))?.updatedAt).not.toBe(before)
+    // The unknown id must not have created a row.
+    expect(await repo.getSession('tidak-ada')).toBeUndefined()
+  })
+
+  it('markSyncingMany dengan daftar kosong tidak melakukan apa pun', async () => {
+    await expect(repo.markSyncingMany([])).resolves.toBeUndefined()
+  })
+})
+
+describe('pembacaan hemat: riwayat sesi tidak ikut dihitung', () => {
+  /** One session with one line of `qty`, in the given status. */
+  async function sessionWith(status: SessionStatus, qty: number) {
+    const session = await repo.createSession({ purchaseId: 'P1', userId: 'U1', deviceId: 'D1' })
+    await repo.addOrIncrementLine(session.sessionId, {
+      purchaseItemId: 'PI1',
+      itemMasterId: 'I1',
+      barcode: null,
+      qty,
+      uomPurchaseId: 'U-KRT',
+      uomId: 'U-PCS',
+      convQty: 12,
+      convFound: true,
+    })
+    await repo.setSessionStatus(session.sessionId, status)
+    return session
+  }
+
+  it('listPurchaseSummaries menghitung baris sesi terbuka saja', async () => {
+    await repo.setUserLocations('U1', ['101'])
+    await sessionWith(SESSION_STATUS.RUNNING, 1)
+    await sessionWith(SESSION_STATUS.PENDING, 2)
+    await sessionWith(SESSION_STATUS.FAILED, 3)
+    await sessionWith(SESSION_STATUS.SYNCING, 4)
+    await sessionWith(SESSION_STATUS.SYNCED, 100)
+    await sessionWith(SESSION_STATUS.REJECTED, 200)
+
+    const [summary] = await repo.listPurchaseSummaries('U1')
+
+    expect(summary?.localPendingTotal).toBe(10)
+    expect(summary?.serverReceivedTotal).toBe(4)
+    expect(summary?.totalReceivedTotal).toBe(14)
+  })
+
+  it('listPurchaseSummaries tanpa sesi sama sekali memberi 0 tertunda', async () => {
+    await repo.setUserLocations('U1', ['101'])
+
+    const [summary] = await repo.listPurchaseSummaries('U1')
+
+    expect(summary?.localPendingTotal).toBe(0)
+  })
+
+  it('getPurchaseProgress menjumlahkan baris sesi terbuka per baris PO dan mengabaikan SYNCED', async () => {
+    await sessionWith(SESSION_STATUS.RUNNING, 3)
+    await sessionWith(SESSION_STATUS.PENDING, 2)
+    await sessionWith(SESSION_STATUS.SYNCED, 50)
+
+    const progress = await repo.getPurchaseProgress('P1')
+
+    expect(progress.items.get('PI1')?.localPendingQty).toBe(5)
+    expect(progress.items.get('PI2')?.localPendingQty).toBe(0)
+    expect(progress.localPendingTotal).toBe(5)
+  })
+
+  it('getPurchaseProgress tanpa sesi memberi 0 tertunda', async () => {
+    const progress = await repo.getPurchaseProgress('P1')
+
+    expect(progress.localPendingTotal).toBe(0)
+  })
+
+  it('getItemMasters mengembalikan barang yang ada dan melewati yang tidak ada', async () => {
+    const found = await repo.getItemMasters(['I1', 'I1', 'I-TIDAK-ADA', 'I2'])
+
+    expect([...found.keys()].sort()).toEqual(['I1', 'I2'])
+    expect(found.get('I1')?.name).toBe('Item 1')
+  })
+
+  it('getItemMasters dengan daftar kosong mengembalikan map kosong', async () => {
+    expect((await repo.getItemMasters([])).size).toBe(0)
   })
 })

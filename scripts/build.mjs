@@ -14,12 +14,18 @@ import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { normalizeBasePath } from './lib/base-path.mjs'
-import { loadAppEnv } from './lib/load-env.mjs'
+import { isSafeMode, loadAppEnv } from './lib/load-env.mjs'
 
 const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
 // 1. Resolve mode and load environment configuration
 const { mode, loadedFiles } = loadAppEnv()
+if (!isSafeMode(mode)) {
+  console.error(
+    `[build] Mode "${mode}" tidak valid: pakai huruf kecil, angka, dan tanda hubung (contoh: production, staging).`,
+  )
+  process.exit(2)
+}
 const basePath = normalizeBasePath(process.env.STOCKOPS_BASE_PATH)
 
 console.log('='.repeat(60))

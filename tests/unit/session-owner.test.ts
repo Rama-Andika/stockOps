@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { SESSION_STATUS } from '~/core/contracts/constants'
 import {
-  SELF_OWNER_LABEL,
   UNKNOWN_OWNER_LABEL,
   canEditSession,
   findRunningSessionForPurchase,
   isOwnedBy,
-  ownerLabel,
   ownerName,
   splitByOwner,
 } from '~/features/receiving/logic/session-owner'
@@ -44,13 +42,6 @@ describe('ownerName', () => {
     expect(ownerName(tanpaNama)).toBe(UNKNOWN_OWNER_LABEL)
     expect(ownerName({ userId: 'U9' })).toBe(UNKNOWN_OWNER_LABEL)
     expect(ownerName(tanpaNama)).not.toContain('U9')
-  })
-})
-
-describe('ownerLabel', () => {
-  it('menyebut "Saya" untuk sesi sendiri dan nama untuk sesi orang lain', () => {
-    expect(ownerLabel(budi, 'U1')).toBe(SELF_OWNER_LABEL)
-    expect(ownerLabel(budi, 'U9')).toBe('Budi Santoso')
   })
 })
 

@@ -17,7 +17,7 @@
 import type { LocalCredential } from '~/data/local-db'
 
 export const DEFAULT_PBKDF2_ITERATIONS = 100_000
-export const PASSWORD_HASH_LENGTH_BITS = 256
+const PASSWORD_HASH_LENGTH_BITS = 256
 
 function subtle(): SubtleCrypto {
   const cryptoObj = globalThis.crypto

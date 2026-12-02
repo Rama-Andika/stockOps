@@ -99,7 +99,7 @@ async function resolveWithConversion(
  * disables a row whose master row is missing; they exist for the window between a live query and a
  * tap, and for a PO that was removed by a refresh in between.
  */
-export async function resolvePickedItem(
+async function resolvePickedItem(
   repo: LocalRepository,
   purchaseId: string,
   purchaseItemId: string,

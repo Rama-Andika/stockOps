@@ -37,18 +37,3 @@ export function buildNumber(prefixNumber: string, counter: number, pad = 4): str
   }
   return number
 }
-
-export interface ParsedDocNumber {
-  prefixNumber: string
-  counter: number
-}
-
-/** Parses document number into prefix + counter. */
-export function parseDocNumber(number: string): ParsedDocNumber | null {
-  const match = /^(.*?)(\d{4})$/.exec(number.trim())
-  if (!match) return null
-  const prefixNumber = match[1]
-  const counterText = match[2]
-  if (!prefixNumber || !counterText) return null
-  return { prefixNumber, counter: Number.parseInt(counterText, 10) }
-}

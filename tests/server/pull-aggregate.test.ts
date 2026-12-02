@@ -97,4 +97,29 @@ describe('pull-service: the received aggregate', () => {
     expect(Number(byId.get(FIXTURE.purchaseItem.PI1))).toBe(4)
     expect(byId.get(FIXTURE.purchaseItem.PI2)).toBe('0.00')
   })
+
+  it('menjalankan satu query agregat walau 20 pemanggil datang bersamaan', async () => {
+    invalidateCache()
+    const db = getDb()
+    let executes = 0
+    // The aggregate runs through `db.execute`; a proxy counts those calls and changes nothing else.
+    const counting = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'execute') {
+          return (...args: unknown[]) => {
+            executes += 1
+            return (target.execute as (...a: unknown[]) => unknown)(...args)
+          }
+        }
+        const value = (target as unknown as Record<string | symbol, unknown>)[prop]
+        return typeof value === 'function'
+          ? (value as (...a: unknown[]) => unknown).bind(target)
+          : value
+      },
+    }) as typeof db
+
+    await Promise.all(Array.from({ length: 20 }, () => getReceivedAggregate(counting)))
+
+    expect(executes).toBe(1)
+  })
 })

@@ -41,7 +41,7 @@ export interface OrderedItemInput {
  * Each sentence names what happened AND what it implies, because a rejected document is the one
  * state the operator cannot resolve by pressing send again.
  */
-export const REJECTION_REASON: Readonly<Record<string, string>> = {
+const REJECTION_REASON: Readonly<Record<string, string>> = {
   PURCHASE_NOT_FOUND: 'PO ini sudah tidak ada di admin.',
   PURCHASE_NOT_CHECKED: 'PO ini sudah ditutup di admin.',
   VALIDATION: 'Isi dokumen ini ditolak server.',
@@ -108,25 +108,6 @@ export function excessByPurchaseItem(
     if (over > 0) excess.set(purchaseItemId, over)
   }
   return excess
-}
-
-/**
- * Lines belonging to an item that is over-received — every line of such an item, including the
- * ones that did not themselves cross the ordered quantity. The ITEM is what went over; these are
- * the lines that make it up.
- *
- * A Set, not an array: the item list looks this up once per rendered line.
- */
-export function overReceivedLineIds(
-  lines: ReadonlyArray<SessionLineInput>,
-  ordered: ReadonlyMap<string, OrderedItemInput>,
-): Set<string> {
-  const excess = excessByPurchaseItem(lines, ordered)
-  const ids = new Set<string>()
-  for (const line of lines) {
-    if (excess.has(line.purchaseItemId)) ids.add(line.lineId)
-  }
-  return ids
 }
 
 /**

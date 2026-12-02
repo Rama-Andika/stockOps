@@ -33,9 +33,6 @@ export interface SessionOwnerInput {
 /** Shown when neither the stored name nor the login id is known. */
 export const UNKNOWN_OWNER_LABEL = 'Operator lain'
 
-/** Shown instead of the current operator's own name: shorter, and it reads as an answer. */
-export const SELF_OWNER_LABEL = 'Saya'
-
 /**
  * `currentUserId` is nullable on purpose: the store holds `user: CurrentUser | null`, and every
  * caller would otherwise repeat the same `?? null`. No logged-in user means nothing is owned by
@@ -59,14 +56,6 @@ export function ownerName(session: SessionOwnerInput): string {
   const loginId = session.userLoginId?.trim()
   if (loginId) return loginId
   return UNKNOWN_OWNER_LABEL
-}
-
-/** `ownerName`, except that the current operator reads as "Saya". */
-export function ownerLabel(
-  session: SessionOwnerInput,
-  currentUserId: string | null | undefined,
-): string {
-  return isOwnedBy(session, currentUserId) ? SELF_OWNER_LABEL : ownerName(session)
 }
 
 /**

@@ -12,8 +12,6 @@ import { MAX_PUSH_SESSIONS, MAX_SESSION_LINES } from '~/core/contracts/constants
 
 export const bigintString = z.string().trim().regex(/^\d+$/, 'harus berupa string angka (bigint)')
 
-export const nullableBigintString = bigintString.nullish()
-
 /* ------------------------------------------------------------------ */
 /* Auth                                                                */
 /* ------------------------------------------------------------------ */
@@ -30,8 +28,6 @@ export const userIdentitySchema = z.object({
   fullName: z.string(),
   companyId: bigintString,
 })
-
-export type UserIdentity = z.infer<typeof userIdentitySchema>
 
 export const loginResultSchema = z.discriminatedUnion('ok', [
   z.object({
@@ -101,67 +97,82 @@ export const pullInputSchema = z.object({
   kind: z.enum(PULL_KINDS),
   offset: z.number().int().min(0),
   limit: z.number().int().min(1).max(2000),
+  // Keyset paging: the key of the last row the device already has. Absent = the first chunk (or an
+  // older device that pages by `offset`). Digits only, like every id on the wire.
+  after: bigintString.optional(),
   // Device authentication: fingerprints of every user cached on the device.
   credentials: z.array(credentialFingerprintSchema).max(500).default([]),
 })
 
 export type PullInput = z.infer<typeof pullInputSchema>
 
+/**
+ * Shapes of the rows a pull delivers, checked on the device BEFORE anything is swapped into Dexie.
+ *
+ * Ids are plain strings here, NOT `bigintString`: a NULL column reaches the device as '' (see `str`
+ * in pull-service.ts), and one PO with a NULL vendor_id in the ERP must not make the whole download
+ * fail. What this check catches is a different thing: a server of another version that sends a row
+ * without a field, or with a field of another type, which would otherwise be stored as it is and
+ * break a screen later. Extra fields are dropped. A nullable field is exactly one that `mapRow`
+ * sends as null, and it is always present.
+ */
+const pulledId = z.string()
+
 export const purchaseRowSchema = z.object({
-  purchaseId: bigintString,
-  number: z.string().nullish(),
-  status: z.string().nullish(),
-  vendorId: bigintString,
+  purchaseId: pulledId,
+  number: z.string().nullable(),
+  status: z.string().nullable(),
+  vendorId: pulledId,
   vendorName: z.string(),
-  locationId: bigintString,
-  userId: bigintString,
-  companyId: bigintString,
-  purchDate: z.string().nullish(),
+  locationId: pulledId,
+  userId: pulledId,
+  companyId: pulledId,
+  purchDate: z.string().nullable(),
   totalAmount: z.string(),
 })
 
 export const purchaseItemRowSchema = z.object({
-  purchaseItemId: bigintString,
-  purchaseId: bigintString,
-  itemMasterId: bigintString,
+  purchaseItemId: pulledId,
+  purchaseId: pulledId,
+  itemMasterId: pulledId,
   qty: z.string(),
-  uomId: bigintString,
+  uomId: pulledId,
   receivedQty: z.string(),
 })
 
 export const itemRowSchema = z.object({
-  itemMasterId: bigintString,
-  code: z.string().nullish(),
-  barcode: z.string().nullish(),
-  barcode2: z.string().nullish(),
-  barcode3: z.string().nullish(),
+  itemMasterId: pulledId,
+  code: z.string().nullable(),
+  barcode: z.string().nullable(),
+  barcode2: z.string().nullable(),
+  barcode3: z.string().nullable(),
   name: z.string(),
-  uomStockId: bigintString,
-  uomPurchaseId: bigintString,
+  uomStockId: pulledId,
+  uomPurchaseId: pulledId,
 })
 
 export const unitRowSchema = z.object({
-  uomId: bigintString,
+  uomId: pulledId,
   unit: z.string(),
 })
 
 export const vendorRowSchema = z.object({
-  vendorId: bigintString,
-  code: z.string().nullish(),
+  vendorId: pulledId,
+  code: z.string().nullable(),
   name: z.string(),
-  dueDate: z.string().nullish(),
+  dueDate: z.string().nullable(),
 })
 
 export const vendorItemRowSchema = z.object({
-  vendorItemId: bigintString,
-  vendorId: bigintString,
-  itemMasterId: bigintString,
-  uomPurchase: bigintString,
+  vendorItemId: pulledId,
+  vendorId: pulledId,
+  itemMasterId: pulledId,
+  uomPurchase: pulledId,
   convQty: z.string(),
 })
 
 export const locationRowSchema = z.object({
-  locationId: bigintString,
+  locationId: pulledId,
   name: z.string(),
 })
 
@@ -173,6 +184,9 @@ export const pullResultSchema = z.object({
   kind: z.enum(PULL_KINDS),
   offset: z.number().int().min(0),
   nextOffset: z.number().int().min(0).nullable(),
+  // Key of the last row of this chunk when more chunks follow, `null` when this was the last one.
+  // Absent from a server older than this field, which is how a device knows to keep using `offset`.
+  nextAfter: bigintString.nullable().optional(),
   total: z.number().int().min(0),
   // Rows stay generic: pulled tables differ in shape, so values are only constrained to
   // serializable primitives — with every bigint already converted to a string.
@@ -196,8 +210,6 @@ export const receiveLineInputSchema = z.object({
   convQty: z.number().positive(),
   convFound: z.boolean(),
 })
-
-export type ReceiveLineInput = z.infer<typeof receiveLineInputSchema>
 
 export const receiveSessionInputSchema = z.object({
   sessionId: z.string().trim().min(8).max(64),
@@ -238,8 +250,6 @@ export const syncLineResultSchema = z.object({
   excess: z.number(),
   memo: z.string().nullish(),
 })
-
-export type SyncLineResult = z.infer<typeof syncLineResultSchema>
 
 export const syncSessionResultSchema = z.object({
   sessionId: z.string(),

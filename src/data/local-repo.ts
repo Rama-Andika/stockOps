@@ -13,6 +13,14 @@ import {
   type LocalVendorItem,
   type StockOpsDb,
 } from '~/data/local-db'
+import {
+  clearLog,
+  countLogEntries,
+  countProblemLogEntries,
+  pruneLog,
+  recentLogEntries,
+  writeLogEntry,
+} from '~/data/diag-log'
 import { newUuid } from '~/core/identity/uuid'
 import { toLocalDateTime } from '~/core/receiving/receive-date'
 import { normalizeLocationIds, sameLocationIds } from '~/core/access/location-ids'
@@ -26,13 +34,7 @@ import {
   USER_LOCATIONS_KNOWN_META_PREFIX,
   type SessionStatus,
 } from '~/core/contracts/constants'
-import {
-  DIAG_LOG_MAX,
-  DIAG_MESSAGE_MAX,
-  DIAG_PROBLEM_LEVELS,
-  DIAG_PRUNE_EVERY,
-  type DiagEntryInput,
-} from '~/core/contracts/diag-events'
+import type { DiagEntryInput } from '~/core/contracts/diag-events'
 import { dec2 } from '~/core/money/num'
 import { progressOf } from '~/core/receiving/over-receive'
 import type { ProgressStatus } from '~/core/contracts/constants'
@@ -136,16 +138,6 @@ export interface MasterDataSnapshot {
   }>
 }
 
-/**
- * Writes since the ring buffer was last trimmed. Module level, not per instance: the trim must
- * happen at most once per DIAG_PRUNE_EVERY writes across the whole app, and more than one
- * `LocalRepository` can exist (the sync tests build their own). The trim itself always runs on
- * the database of whichever instance is writing, so sharing the counter is harmless — but it
- * does make pruning non-deterministic in tests, which is why the tests call `pruneSyncLog()`
- * directly instead of writing a hundred entries.
- */
-let logWritesSincePrune = 0
-
 function nowIso(): string {
   return new Date().toISOString()
 }
@@ -204,91 +196,35 @@ export class LocalRepository {
     return deviceId
   }
 
-  /**
-   * The ONE way an entry enters the diagnostics trail.
-   *
-   * Everything funnels through here so that truncation and the ring buffer cannot be bypassed by
-   * a new call site. It must never throw at its callers: writing the trail is diagnostics, and a
-   * failed write may not change the outcome of a receiving session — `safeLog` in the sync engine
-   * and `recordDiag` in the trail module both swallow, and `syncOutbox` relies on it.
-   */
+  /* -------------------- Diagnostics trail (see diag-log.ts) -------------------- */
+
+  /** The ONE way an entry enters the diagnostics trail; never throws at its callers. */
   async logEvent(entry: DiagEntryInput): Promise<void> {
-    logWritesSincePrune += 1
-    await this.db.syncLog.add({
-      at: nowIso(),
-      level: entry.level,
-      message: entry.message.slice(0, DIAG_MESSAGE_MAX),
-      sessionId: entry.sessionId,
-      category: entry.category,
-      event: entry.event,
-      detail: entry.detail,
-    })
-    if (logWritesSincePrune < DIAG_PRUNE_EVERY) return
-    logWritesSincePrune = 0
-    try {
-      await this.pruneSyncLog()
-    } catch {
-      // The entry is already stored; a failed trim must not turn a successful write into an error.
-    }
+    await writeLogEntry(this.db, entry)
   }
 
-  /**
-   * Ring buffer: keeps the newest `max` entries and deletes the rest.
-   *
-   * Ordering is by primary key, never by `at`. `++id` is monotonic; `at` comes from the device
-   * clock, which on a PDT can be wrong or jump, so trimming by `at` would delete the wrong rows
-   * on exactly the day someone needs the log. `Table.limit()` walks the primary key ascending, so
-   * the first `count - max` keys ARE the oldest entries, and `primaryKeys()` reads keys only.
-   */
-  async pruneSyncLog(max: number = DIAG_LOG_MAX): Promise<number> {
-    const count = await this.db.syncLog.count()
-    if (count <= max) return 0
-    const oldest = await this.db.syncLog.limit(count - max).primaryKeys()
-    await this.db.syncLog.bulkDelete(oldest)
-    return oldest.length
+  /** Ring buffer: keeps the newest `max` entries (by primary key) and deletes the rest. */
+  async pruneSyncLog(max?: number): Promise<number> {
+    return pruneLog(this.db, max)
   }
 
   async countLogEntries(): Promise<number> {
-    return this.db.syncLog.count()
+    return countLogEntries(this.db)
   }
 
   /** How many entries are warn or error — the figure the diagnostics screen leads with. */
   async countProblemLogEntries(): Promise<number> {
-    return this.db.syncLog
-      .where('level')
-      .anyOf([...DIAG_PROBLEM_LEVELS])
-      .count()
+    return countProblemLogEntries(this.db)
   }
 
-  /**
-   * Newest entries first, at most `limit` of them.
-   *
-   * Both branches walk the PRIMARY KEY backwards, which is already newest-first, and let Dexie
-   * stop once `limit` rows have been produced. The problem-only branch must NOT use
-   * `where('level')`: that walks the LEVEL index, so the order would be by level rather than by
-   * time, and an earlier version therefore read every matching row and sorted in memory — up to
-   * 2000 rows (stack traces included) materialised and 90% discarded on every re-run of the live
-   * query, which fires on every Dexie commit while the screen is open.
-   *
-   * `filter` is applied before `limit` counts a row, so the limit caps RESULTS, not the scan
-   * (locked by the "saringan masalah" case in tests/integration/diag-log.test.ts, where the newest rows
-   * are all `info`). The predicate asks DIAG_PROBLEM_LEVELS instead of testing `!== 'info'` so
-   * that this list and `countProblemLogEntries` can never disagree about what "a problem" is.
-   */
+  /** Newest entries first, at most `limit` of them. */
   async recentLogEntries(limit: number, onlyProblems = false): Promise<LocalSyncLogEntry[]> {
-    const newestFirst = this.db.syncLog.reverse()
-    if (!onlyProblems) return newestFirst.limit(limit).toArray()
-    return newestFirst
-      .filter((row) => DIAG_PROBLEM_LEVELS.includes(row.level))
-      .limit(limit)
-      .toArray()
+    return recentLogEntries(this.db, limit, onlyProblems)
   }
 
-  /** Empties the trail and reports how many entries went. Touches no session and no master data. */
+  /** Empties the trail and reports how many entries went. */
   async clearSyncLog(): Promise<number> {
-    const removed = await this.db.syncLog.count()
-    await this.db.syncLog.clear()
-    return removed
+    return clearLog(this.db)
   }
 
   /**
@@ -473,6 +409,19 @@ export class LocalRepository {
     return this.db.purchases.get(purchaseId)
   }
 
+  /**
+   * Several POs in ONE read, by id. A PO that is not on the device is simply absent from the map.
+   * Used where the loop used to call `getPurchase` once per session (the outbox of up to 200).
+   */
+  async getPurchasesById(purchaseIds: readonly string[]): Promise<Map<string, LocalPurchase>> {
+    const rows = await this.db.purchases.bulkGet([...new Set(purchaseIds)])
+    const byId = new Map<string, LocalPurchase>()
+    for (const row of rows) {
+      if (row) byId.set(row.purchaseId, row)
+    }
+    return byId
+  }
+
   async listPurchases(): Promise<LocalPurchase[]> {
     return this.db.purchases.orderBy('number').toArray()
   }
@@ -514,21 +463,29 @@ export class LocalRepository {
       )
     }
 
-    const purchaseBySession = new Map(sessions.map((session) => [session.sessionId, session]))
-    const pendingLines = purchaseItems.length ? await this.db.sessionItems.toArray() : []
+    // Only the lines of sessions that can still change the picture are read. SYNCED sessions are
+    // already inside `receivedQty` and REJECTED ones never count, yet they pile up as history until
+    // the operator clears them: reading every line of every session made this screen slower every
+    // week. One indexed read per open session (a handful) replaces one pass over the whole table.
+    const openSessions = sessions.filter(
+      (session) =>
+        session.status !== SESSION_STATUS.SYNCED && session.status !== SESSION_STATUS.REJECTED,
+    )
     const localPending = new Map<string, number>()
-    for (const line of pendingLines) {
-      const session = purchaseBySession.get(line.sessionId)
-      if (
-        !session ||
-        session.status === SESSION_STATUS.SYNCED ||
-        session.status === SESSION_STATUS.REJECTED
+    if (purchaseItems.length > 0) {
+      const lineGroups = await Promise.all(
+        openSessions.map((session) =>
+          this.db.sessionItems.where('sessionId').equals(session.sessionId).toArray(),
+        ),
       )
-        continue
-      localPending.set(
-        session.purchaseId,
-        dec2((localPending.get(session.purchaseId) ?? 0) + line.qty),
-      )
+      openSessions.forEach((session, index) => {
+        for (const line of lineGroups[index] ?? []) {
+          localPending.set(
+            session.purchaseId,
+            dec2((localPending.get(session.purchaseId) ?? 0) + line.qty),
+          )
+        }
+      })
     }
 
     return visible.map((purchase) => {
@@ -651,6 +608,20 @@ export class LocalRepository {
 
   async getItemMaster(itemMasterId: string): Promise<LocalItem | undefined> {
     return this.db.items.get(itemMasterId)
+  }
+
+  /**
+   * Several item master rows in ONE read, by id. An id that is not on the device is simply absent
+   * from the map. The scan cockpit needs the name of every item of a session, and it asks again each
+   * time a new item is scanned, so a read per id (as `getItemMaster` is) adds up.
+   */
+  async getItemMasters(itemMasterIds: readonly string[]): Promise<Map<string, LocalItem>> {
+    const rows = await this.db.items.bulkGet([...new Set(itemMasterIds)])
+    const byId = new Map<string, LocalItem>()
+    for (const row of rows) {
+      if (row) byId.set(row.itemMasterId, row)
+    }
+    return byId
   }
 
   /* --------------------------- Sessions --------------------------- */
@@ -941,6 +912,21 @@ export class LocalRepository {
     await this.setSessionStatus(sessionId, SESSION_STATUS.SYNCING)
   }
 
+  /**
+   * `markSyncing` for a whole batch in ONE transaction: one read and one write instead of a
+   * transaction per session. Ids that no longer exist are skipped, like `setSessionStatus` does.
+   */
+  async markSyncingMany(sessionIds: readonly string[]): Promise<void> {
+    if (sessionIds.length === 0) return
+    const updatedAt = nowIso()
+    await this.db.transaction('rw', this.db.sessions, async () => {
+      const rows = await this.db.sessions.bulkGet([...sessionIds])
+      await this.db.sessions.bulkPut(
+        rows.flatMap((row) => (row ? [{ ...row, status: SESSION_STATUS.SYNCING, updatedAt }] : [])),
+      )
+    })
+  }
+
   /** Reset sessions stuck in SYNCING state (e.g. app closed mid-sync). */
   async resetStaleSyncingSessions(): Promise<number> {
     // One transaction: the sessions are read and rewritten atomically, so a session that
@@ -1152,9 +1138,15 @@ export class LocalRepository {
     )
     const sessionIds = pendingSessions.map((session) => session.sessionId)
 
-    const lines = sessionIds.length
-      ? await this.db.sessionItems.where('sessionId').anyOf(sessionIds).toArray()
-      : []
+    // `equals` per session, not `anyOf`: measured about twice as fast for the one or two sessions a
+    // PO normally has, and this runs again on every scan.
+    const lines = (
+      await Promise.all(
+        sessionIds.map((sessionId) =>
+          this.db.sessionItems.where('sessionId').equals(sessionId).toArray(),
+        ),
+      )
+    ).flat()
 
     const localPending = new Map<string, number>()
     for (const line of lines) {
@@ -1306,6 +1298,19 @@ export class LocalRepository {
     } catch {
       return false
     }
+  }
+
+  /**
+   * Everything that must be true right after a PO list was swapped in: nothing is waiting to be
+   * retried, the list is known to cover the locations of the users cached now, and the moment of the
+   * swap is on record (a login uses it to skip a second download). The three belong together; the
+   * two places that swap the list call this instead of repeating the steps, so a third one cannot
+   * forget one of them.
+   */
+  async markPurchasesPulled(): Promise<void> {
+    await this.setMeta(PURCHASES_STALE_META_KEY, '0')
+    await this.recordPullCoverage()
+    await this.setMeta(PURCHASES_PULLED_AT_META_KEY, nowIso())
   }
 
   /**

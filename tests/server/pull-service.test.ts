@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import { closeDb, getDb } from '~/server/db/client'
 import { invalidateCache } from '~/server/db/cache'
 import { computeFingerprint } from '~/server/crypto/credentials'
+import { pullInputSchema } from '~/core/contracts/schemas'
 import { UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { pullChunk, pullForDevice } from '~/server/services/pull-service'
 import { ALL_TEST_SCOPE, CREDENTIALS, FIXTURE, grantLocations, seedAll } from './helpers'
@@ -258,6 +259,161 @@ describe('pull-service', () => {
         })
         expect(result.total).toBe(3)
       })
+    })
+  })
+
+  describe('paginasi keyset', () => {
+    /** Adds active items 7000001..70000NN to the two active fixture items (4000001, 4000002). */
+    async function insertItems(count: number) {
+      const rows = Array.from({ length: count }, (_, index) => {
+        const id = 7_000_001 + index
+        return `(${id}, 'C${id}', 'B${id}', NULL, NULL, 'BARANG UJI ${id}', ${FIXTURE.uom.PCS}, ${FIXTURE.uom.KARTON}, 1)`
+      })
+      await getDb().execute(
+        sql.raw(
+          `INSERT INTO pos_item_master (item_master_id, code, barcode, barcode_2, barcode_3, name, uom_stock_id, uom_purchase_id, is_active) VALUES ${rows.join(',')}`,
+        ),
+      )
+    }
+
+    const ids = (rows: Array<Record<string, unknown>>) =>
+      rows.map((row) => String(row.itemMasterId))
+
+    it('chunk pertama (tanpa after) tetap memberi total, nextOffset, dan nextAfter', async () => {
+      await insertItems(8) // 2 + 8 = 10 active items
+      const first = await pullChunk('items', 0, 3, ALL_TEST_SCOPE)
+
+      expect(first.total).toBe(10)
+      expect(first.rows).toHaveLength(3)
+      expect(first.nextOffset).toBe(3)
+      expect(first.nextAfter).toBe(String(first.rows[2]?.itemMasterId))
+    })
+
+    it('berjalan sampai habis dengan keyset: tiap baris tepat sekali, urut, tanpa total', async () => {
+      await insertItems(8)
+      const first = await pullChunk('items', 0, 3, ALL_TEST_SCOPE)
+      const seen = ids(first.rows)
+      let after = first.nextAfter ?? null
+      const afterChunks: Array<Awaited<ReturnType<typeof pullChunk>>> = []
+
+      while (after !== null) {
+        const chunk = await pullChunk('items', 0, 3, ALL_TEST_SCOPE, getDb(), after)
+        afterChunks.push(chunk)
+        seen.push(...ids(chunk.rows))
+        after = chunk.nextAfter ?? null
+      }
+
+      expect(seen).toEqual([
+        '4000001',
+        '4000002',
+        '7000001',
+        '7000002',
+        '7000003',
+        '7000004',
+        '7000005',
+        '7000006',
+        '7000007',
+        '7000008',
+      ])
+      expect(new Set(seen).size).toBe(seen.length)
+      for (const chunk of afterChunks) {
+        expect(chunk.total).toBe(0)
+        expect(chunk.nextOffset).toBeNull()
+      }
+      expect(afterChunks.at(-1)?.nextAfter).toBeNull()
+    })
+
+    it('tidak melewatkan barang bila ada yang dinonaktifkan di antara dua chunk', async () => {
+      await insertItems(8)
+      const first = await pullChunk('items', 0, 3, ALL_TEST_SCOPE)
+      // The ERP deactivates a row that is already inside the first chunk. With OFFSET, the second chunk
+      // would now start one row too far and skip 7000002.
+      await getDb().execute(
+        sql`UPDATE pos_item_master SET is_active = 0 WHERE item_master_id = 4000001`,
+      )
+
+      const second = await pullChunk(
+        'items',
+        0,
+        3,
+        ALL_TEST_SCOPE,
+        getDb(),
+        first.nextAfter ?? null,
+      )
+
+      expect(ids(second.rows)).toEqual(['7000002', '7000003', '7000004'])
+    })
+
+    it.each([
+      ['purchases', 'purchaseId'],
+      ['purchaseItems', 'purchaseItemId'],
+      ['items', 'itemMasterId'],
+      ['units', 'uomId'],
+      ['vendorItems', 'vendorItemId'],
+      ['locations', 'locationId'],
+    ] as const)(
+      '%s: nextAfter adalah kunci baris terakhir bila masih ada chunk',
+      async (kind, field) => {
+        const first = await pullChunk(kind, 0, 1, ALL_TEST_SCOPE)
+
+        expect(first.rows).toHaveLength(1)
+        expect(first.nextAfter).toBe(String(first.rows[0]?.[field]))
+
+        const second = await pullChunk(kind, 0, 1, ALL_TEST_SCOPE, getDb(), first.nextAfter ?? null)
+        expect(second.rows).toHaveLength(1)
+        expect(String(second.rows[0]?.[field])).not.toBe(String(first.rows[0]?.[field]))
+      },
+    )
+
+    it('jenis dengan satu baris: nextAfter null karena tidak ada chunk berikutnya', async () => {
+      const only = await pullChunk('vendors', 0, 1, ALL_TEST_SCOPE)
+
+      expect(only.rows).toHaveLength(1)
+      expect(only.nextAfter).toBeNull()
+    })
+
+    it('keyset tetap membatasi PO menurut lokasi', async () => {
+      const result = await pullChunk(
+        'purchases',
+        0,
+        10,
+        { locationIds: [FIXTURE.location.L1] },
+        getDb(),
+        '1',
+      )
+
+      expect(result.rows.map((row) => row.purchaseId)).toEqual([FIXTURE.purchase.CHECKED])
+      expect(result.total).toBe(0)
+    })
+
+    it('pullForDevice meneruskan after dari permintaan', async () => {
+      await insertItems(3)
+      const credentials = [
+        {
+          userId: FIXTURE.user.ACTIVE,
+          loginId: CREDENTIALS.ACTIVE.loginId,
+          fingerprint: computeFingerprint(CREDENTIALS.ACTIVE.password),
+        },
+      ]
+
+      const result = await pullForDevice({
+        kind: 'items',
+        offset: 0,
+        limit: 2,
+        after: '4000002',
+        credentials,
+      })
+
+      expect(ids(result.rows)).toEqual(['7000001', '7000002'])
+      expect(result.nextAfter).toBe('7000002')
+    })
+
+    it('skema permintaan menolak after yang bukan angka', () => {
+      const base = { kind: 'items', offset: 0, limit: 10 }
+      expect(pullInputSchema.safeParse({ ...base, after: 'abc' }).success).toBe(false)
+      expect(pullInputSchema.safeParse({ ...base, after: '12 OR 1=1' }).success).toBe(false)
+      expect(pullInputSchema.safeParse({ ...base, after: '123' }).success).toBe(true)
+      expect(pullInputSchema.safeParse(base).success).toBe(true)
     })
   })
 })

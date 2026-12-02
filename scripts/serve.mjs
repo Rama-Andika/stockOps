@@ -12,10 +12,25 @@ import { createServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 import { stat, readFile } from 'node:fs/promises'
 import { extname, join, normalize, resolve, sep } from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+import { createGzip, gzip } from 'node:zlib'
 import { normalizeBasePath } from './lib/base-path.mjs'
+import {
+  BodyTooLargeError,
+  MIN_COMPRESS_BYTES,
+  createByteLimiter,
+  declaredBodyTooLarge,
+  parseMaxBodyBytes,
+  safeDecodePath,
+  shouldCompress,
+} from './lib/http-guards.mjs'
 import { loadAppEnv } from './lib/load-env.mjs'
 import { createRequestId } from './lib/request-id.mjs'
+
+const gzipAsync = promisify(gzip)
 
 // Load environment according to mode (supports staging, production, or default server env)
 const { mode } = loadAppEnv()
@@ -24,6 +39,9 @@ const rootDir = resolve(fileURLToPath(new URL('..', import.meta.url)))
 const clientDir = join(rootDir, 'dist', 'client')
 const serverEntry = pathToFileURL(join(rootDir, 'dist', 'server', 'server.js')).href
 const port = Number.parseInt(process.env.PORT ?? '3000', 10)
+// Largest request body this server reads (bytes). The login endpoint needs no authentication, and
+// the Zod `max(...)` limits only apply after the whole body is read, so the limit has to be here.
+const maxBodyBytes = parseMaxBodyBytes(process.env.MAX_BODY_BYTES)
 
 // Base path detection: from environment variable STOCKOPS_BASE_PATH,
 // or auto-detected from dist/client/sw.js if stamped during build.
@@ -49,7 +67,8 @@ process.env.NODE_ENV ??= 'production'
 
 // Optional HTTPS (strongly recommended for PDT devices). Browsers only expose service
 // workers and crypto.subtle on https:// or localhost, so plain http://<LAN-IP> cannot
-// log in or work offline. Set both variables in the shell environment (not in .env).
+// log in or work offline. Set both variables in the shell or in one of the env files that
+// loadAppEnv() read above (a value already set in the shell wins).
 const tlsCertFile = process.env.TLS_CERT_FILE?.trim()
 const tlsKeyFile = process.env.TLS_KEY_FILE?.trim()
 const useTls = Boolean(tlsCertFile && tlsKeyFile)
@@ -91,8 +110,34 @@ function getHandler() {
 const logContextKey = Symbol.for('stockops.logContext')
 const logContext = (globalThis[logContextKey] ??= new AsyncLocalStorage())
 
+/** Adds a token to the Vary header without dropping what the server bundle already put there. */
+function addVary(res, token) {
+  const current = res.getHeader('vary')
+  if (!current) {
+    res.setHeader('Vary', token)
+    return
+  }
+  const text = String(current)
+  if (
+    !text
+      .toLowerCase()
+      .split(',')
+      .some((part) => part.trim() === token.toLowerCase())
+  ) {
+    res.setHeader('Vary', `${text}, ${token}`)
+  }
+}
+
 /** Hands a request to the server bundle, labelled with an id that its log lines carry. */
 async function forwardToServer(req, res) {
+  // Refused before a byte is read when the client already says the body is too large.
+  if (declaredBodyTooLarge(req.headers['content-length'], maxBodyBytes)) {
+    res.statusCode = 413
+    res.setHeader('Connection', 'close')
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    res.end('Payload terlalu besar')
+    return
+  }
   const mod = await getHandler()
   const requestId = createRequestId()
   // Set before the call, so the id is also on the 500 answer when the bundle throws.
@@ -100,7 +145,7 @@ async function forwardToServer(req, res) {
   const response = await logContext.run({ reqId: requestId }, () =>
     mod.default.fetch(toWebRequest(req)),
   )
-  await sendWebResponse(res, response)
+  await sendWebResponse(req, res, response)
 }
 
 function isServerRequest(pathname) {
@@ -125,26 +170,69 @@ function toWebRequest(req) {
   return new Request(url, {
     method,
     headers,
-    body: hasBody ? req : undefined,
+    // Counts the bytes that really arrive, so a body that lied about (or left out) its
+    // Content-Length is stopped too.
+    body: hasBody ? Readable.toWeb(req.pipe(createByteLimiter(maxBodyBytes))) : undefined,
     duplex: hasBody ? 'half' : undefined,
   })
 }
 
-async function sendWebResponse(res, response) {
+/**
+ * Writes the bundle's answer. `pipeline` waits for the socket to drain (a 2 MB chunk of a download
+ * no longer piles up in memory on a slow link) and ends cleanly when the client goes away halfway.
+ * Text-like answers are gzip-compressed when the client accepts it: measured on this app, a chunk
+ * of 500 items goes from 107 KB to 7 KB.
+ */
+async function sendWebResponse(req, res, response) {
   res.statusCode = response.status
   response.headers.forEach((value, key) => res.setHeader(key, value))
   if (!response.body) {
     res.end()
     return
   }
-  for await (const chunk of response.body) {
-    res.write(Buffer.from(chunk))
+  const body = Readable.fromWeb(response.body)
+  const compress = shouldCompress({
+    status: response.status,
+    contentType: response.headers.get('content-type'),
+    contentEncoding: response.headers.get('content-encoding'),
+    acceptEncoding: req.headers['accept-encoding'],
+  })
+  if (!compress) {
+    await pipeline(body, res)
+    return
   }
-  res.end()
+  // The length of the compressed body is not known up front.
+  res.removeHeader('content-length')
+  res.setHeader('Content-Encoding', 'gzip')
+  addVary(res, 'Accept-Encoding')
+  await pipeline(body, createGzip(), res)
 }
 
-async function serveStatic(res, pathname) {
-  const safePath = normalize(decodeURIComponent(pathname)).replace(/^[/\\]+/, '')
+// Compressed copies of static files, by file and size. dist/ does not change while the server runs
+// (a new release is a new process), and there are a few dozen files, so this never grows large.
+const gzipCache = new Map()
+const GZIP_CACHE_LIMIT = 500
+
+async function gzipped(filePath, data) {
+  const key = `${filePath}:${data.length}`
+  let packed = gzipCache.get(key)
+  if (!packed) {
+    packed = await gzipAsync(data)
+    if (gzipCache.size >= GZIP_CACHE_LIMIT) gzipCache.clear()
+    gzipCache.set(key, packed)
+  }
+  return packed
+}
+
+async function serveStatic(req, res, pathname) {
+  const decoded = safeDecodePath(pathname)
+  if (decoded === null) {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    res.end('Bad request')
+    return
+  }
+  const safePath = normalize(decoded).replace(/^[/\\]+/, '')
   const candidate = resolve(join(clientDir, safePath))
   if (!candidate.startsWith(clientDir + sep) && candidate !== clientDir) {
     res.statusCode = 403
@@ -175,12 +263,29 @@ async function serveStatic(res, pathname) {
 
   try {
     const data = await readFile(filePath)
+    const contentType = MIME_TYPES[extname(filePath)] ?? 'application/octet-stream'
     res.statusCode = 200
-    res.setHeader('Content-Type', MIME_TYPES[extname(filePath)] ?? 'application/octet-stream')
+    res.setHeader('Content-Type', contentType)
     res.setHeader(
       'Cache-Control',
       filePath.includes(`${sep}assets${sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
     )
+    const compress =
+      data.length >= MIN_COMPRESS_BYTES &&
+      shouldCompress({
+        status: 200,
+        contentType,
+        contentEncoding: null,
+        acceptEncoding: req.headers['accept-encoding'],
+      })
+    if (compress) {
+      const packed = await gzipped(filePath, data)
+      res.setHeader('Content-Encoding', 'gzip')
+      res.setHeader('Content-Length', packed.length)
+      addVary(res, 'Accept-Encoding')
+      res.end(packed)
+      return
+    }
     res.end(data)
   } catch {
     res.statusCode = 404
@@ -213,7 +318,7 @@ async function handleRequest(req, res) {
         // Static asset or SPA route under the subpath:
         // Strip the base path to locate files inside dist/client/
         const relativePath = pathname.slice(basePath.length)
-        await serveStatic(res, relativePath)
+        await serveStatic(req, res, relativePath)
         return
       }
 
@@ -230,7 +335,7 @@ async function handleRequest(req, res) {
         await forwardToServer(req, res)
         return
       }
-      await serveStatic(res, pathname)
+      await serveStatic(req, res, pathname)
       return
     }
 
@@ -239,8 +344,22 @@ async function handleRequest(req, res) {
       await forwardToServer(req, res)
       return
     }
-    await serveStatic(res, pathname)
+    await serveStatic(req, res, pathname)
   } catch (error) {
+    // Part of the answer may already be on the wire (a client that went away halfway through a
+    // download): there is nothing left to say, and touching the headers would throw.
+    if (res.headersSent) {
+      res.destroy()
+      return
+    }
+    // A body that grew past the limit while it was being read (no or false Content-Length).
+    if (error instanceof BodyTooLargeError || error?.cause instanceof BodyTooLargeError) {
+      res.statusCode = 413
+      res.setHeader('Connection', 'close')
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+      res.end('Payload terlalu besar')
+      return
+    }
     // Details stay in the server log; the client only receives a generic message.
     // Never print the raw error: a database error can repeat SQL parameter values in it.
     const detail =

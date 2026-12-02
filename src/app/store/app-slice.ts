@@ -6,7 +6,7 @@ import type { AppBootstrapState, AppState } from '~/app/store/types'
  * still reaches the operator, long enough not to nag: the offer comes back at most a handful of
  * times per shift, and in the scan cockpit it is the only interruption the app bar ever makes.
  */
-export const UPDATE_SNOOZE_MS = 15 * 60_000
+const UPDATE_SNOOZE_MS = 15 * 60_000
 
 export const createAppSlice: StateCreator<AppState, [], [], AppBootstrapState> = (set) => ({
   ready: false,

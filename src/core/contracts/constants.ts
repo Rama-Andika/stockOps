@@ -7,8 +7,6 @@ export const PURCHASE_STATUS = {
   CLOSED: 'CLOSED',
 } as const
 
-export type PurchaseStatus = (typeof PURCHASE_STATUS)[keyof typeof PURCHASE_STATUS]
-
 /**
  * A PO may only be received while it is CHECKED: approved for the warehouse, not yet closed.
  * This is the single gate used in three places — the pull query, the local PO list, and the
@@ -128,6 +126,15 @@ export const MAX_PUSH_SESSIONS = 200
 export const MAX_SESSION_LINES = 5000
 
 /**
+ * Soft cap on the size of ONE push request, in characters of its JSON (about bytes: the payload is
+ * ids, digits and barcodes). Half of the server's default body limit (`MAX_BODY_BYTES` in
+ * scripts/serve.mjs, 64 MiB): 200 sessions of 5000 lines would be far above that limit, and the
+ * outbox always starts with the same oldest sessions, so a refused batch would be refused forever.
+ * The sessions that do not fit simply go with the next sync. One session always goes, however large.
+ */
+export const MAX_PUSH_BYTES = 32 * 1024 * 1024
+
+/**
  * Sanity bound for a single scan's qty, in PO units. Not a business rule — a guard rail: without
  * it a stuck scanner or a barcode typed into the qty field writes an absurd qty into the session,
  * which is then pushed and prorated into the document's financial fields. Raise it if a real
@@ -154,11 +161,6 @@ export const MEMO_MAX_LENGTH = 120
  */
 export const NOTE_SESSION_PREFIX = 'PDT|SESS='
 export const MEMO_OVER_PREFIX = 'PDT|OVER'
-
-export const DEVICE_ID_STORAGE_KEY = 'stockops.deviceId'
-
-/** Safe upper bound for ID node to fit in a bigint(20) column. */
-export const MAX_BIGINT = 9223372036854775807n
 
 /**
  * The server's answer for a session whose owner may not receive at the PO's location.

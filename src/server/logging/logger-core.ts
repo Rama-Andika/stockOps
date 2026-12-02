@@ -8,7 +8,7 @@ import { formatLogTime } from './log-time'
  * The one pino instance of the process, and where its lines go: standard output always and, when
  * file logging is started, the daily log file as well (see file-destination.ts).
  */
-export const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'] as const
+const LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'silent'] as const
 export type LogLevel = (typeof LOG_LEVELS)[number]
 
 /**

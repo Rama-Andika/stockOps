@@ -95,6 +95,7 @@ describe('package-release', () => {
       'scripts/lib/base-path.mjs',
       'scripts/lib/load-env.mjs',
       'scripts/lib/request-id.mjs',
+      'scripts/lib/http-guards.mjs',
       'package.json',
       'package-lock.json',
       '.env.example',

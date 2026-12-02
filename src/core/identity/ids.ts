@@ -18,13 +18,7 @@
 
 export const TWO_POW_56 = 1n << 56n
 
-export interface IdParts {
-  appIdx: number
-  millis: number
-  digit: number
-}
-
-export function assertAppIdx(appIdx: number): void {
+function assertAppIdx(appIdx: number): void {
   if (!Number.isInteger(appIdx) || appIdx < 0) {
     throw new Error(`appIdx harus berupa integer >= 0 (diterima: ${appIdx})`)
   }
@@ -40,15 +34,6 @@ export function composeId(appIdx: number, millis: number, digit: number): bigint
     throw new Error(`digit harus integer 0..9 (diterima: ${digit})`)
   }
   return (BigInt(millis) + TWO_POW_56 * BigInt(appIdx)) * 10n + BigInt(digit)
-}
-
-/** Decomposes ID into its components (used for verification & auditing). */
-export function decomposeId(id: bigint): IdParts {
-  const digit = Number(id % 10n)
-  const base = id / 10n
-  const appIdx = Number(base / TWO_POW_56)
-  const millis = Number(base % TWO_POW_56)
-  return { appIdx, millis, digit }
 }
 
 /** Smallest possible ID for a given appIdx (to narrow queries). */
@@ -104,12 +89,4 @@ export class IdGenerator {
   get lastMillisUsed(): number {
     return this.lastMillis
   }
-}
-
-/**
- * The one way an ID leaves this process: as a string. JSON has no bigint, and letting it be
- * serialized as a number would round away its last digits.
- */
-export function idToString(id: bigint): string {
-  return id.toString()
 }

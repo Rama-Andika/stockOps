@@ -20,10 +20,6 @@
  * flagged `found: false`, so the UI can warn instead of silently booking a carton as a piece.
  */
 
-import { dec2 } from '~/core/money/num'
-
-export { dec2 }
-
 export interface VendorItemRow {
   vendorId: string
   itemMasterId: string
@@ -73,17 +69,4 @@ export function resolveConvQty(rows: readonly VendorItemRow[], key: ConvKey): Co
   }
 
   return { convQty: 1, found: false, source: 'default' }
-}
-
-/**
- * The received quantity expressed in stock units: qty (PO unit) x conv_qty, rounded to 2
- * decimals to match the decimal(22,2) columns.
- *
- * Careful: this is NOT what sync writes into qty_purchase — that column stores the bare
- * conversion factor, see the module header. Nothing in the app writes this value today; it is
- * kept as the single definition of the stock-unit total, and tests/unit/uom.test.ts locks its
- * rounding.
- */
-export function computeQtyPurchase(qtyInPoUom: number, convQty: number): number {
-  return dec2(toQty(qtyInPoUom) * toQty(convQty))
 }

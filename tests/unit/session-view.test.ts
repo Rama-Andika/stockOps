@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { SESSION_STATUS } from '~/core/contracts/constants'
 import {
   excessByPurchaseItem,
-  overReceivedLineIds,
   rejectionReasonText,
   sessionExcessByPurchaseItem,
   sessionOverReceivedLineIds,
@@ -155,38 +154,6 @@ describe('excessByPurchaseItem', () => {
       ]),
     )
     expect(result.size).toBe(2)
-  })
-})
-
-describe('overReceivedLineIds', () => {
-  it('menandai SEMUA baris milik item yang kelebihan, bukan hanya yang melampaui', () => {
-    // L1 sendiri (6) masih di bawah pesanan 10; itemnya yang kelebihan, jadi keduanya ditandai.
-    const result = overReceivedLineIds(
-      [
-        { lineId: 'L1', purchaseItemId: 'PI1', qty: 6 },
-        { lineId: 'L2', purchaseItemId: 'PI1', qty: 6 },
-      ],
-      ordered([['PI1', '10', '0']]),
-    )
-    expect([...result].sort()).toEqual(['L1', 'L2'])
-  })
-
-  it('tidak menandai baris dari item yang masih di dalam pesanan', () => {
-    const result = overReceivedLineIds(
-      [
-        { lineId: 'L1', purchaseItemId: 'PI1', qty: 12 },
-        { lineId: 'L2', purchaseItemId: 'PI2', qty: 3 },
-      ],
-      ordered([
-        ['PI1', '10', '0'],
-        ['PI2', '10', '0'],
-      ]),
-    )
-    expect([...result]).toEqual(['L1'])
-  })
-
-  it('tanpa baris, mengembalikan Set kosong', () => {
-    expect(overReceivedLineIds([], ordered([['PI1', '10', '0']])).size).toBe(0)
   })
 })
 

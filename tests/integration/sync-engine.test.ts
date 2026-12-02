@@ -9,6 +9,7 @@ import { StockOpsDb, type LocalCredential } from '~/data/local-db'
 import { computeFingerprint } from '~/server/crypto/credentials'
 import { LocalRepository } from '~/data/local-repo'
 import {
+  buildPayloads,
   buildSessionPayload,
   pullAllData,
   refreshAccess,
@@ -1037,5 +1038,278 @@ describe('akses lokasi (klien)', () => {
     const syncedRow = await repo.getSession(session.sessionId)
     expect(syncedRow?.status).toBe(SESSION_STATUS.SYNCED)
     expect(syncedRow?.number).toBeTruthy()
+  })
+})
+
+describe('unduh keyset (klien)', () => {
+  type PullInput = Parameters<SyncTransport['pull']>[0]
+
+  /** A transport that records every request and otherwise behaves like the real server. */
+  function recording(requests: PullInput[]): SyncTransport {
+    return {
+      ...directTransport,
+      pull: (input) => {
+        requests.push(input)
+        return directTransport.pull(input)
+      },
+    }
+  }
+
+  it('meminta chunk pertama tanpa after, lalu mengikuti kunci', async () => {
+    const requests: PullInput[] = []
+
+    await pullAllData(repo, recording(requests), { chunkSize: 1 })
+
+    const itemRequests = requests.filter((request) => request.kind === 'items')
+    expect(itemRequests).toHaveLength(2)
+    expect(itemRequests[0]?.after).toBeUndefined()
+    expect(itemRequests[1]?.after).toBe('4000001')
+    expect(itemRequests[1]?.offset).toBe(0)
+    expect(await repo.db.items.count()).toBe(2)
+  })
+
+  it('progres memakai total dari chunk pertama, bukan 0 dari chunk keyset', async () => {
+    const totals: number[] = []
+
+    await pullAllData(repo, directTransport, {
+      chunkSize: 1,
+      onProgress: (event) => {
+        if (event.kind === 'items') totals.push(event.total)
+      },
+    })
+
+    expect(totals).toEqual([2, 2])
+  })
+
+  it('server lama tanpa nextAfter: tetap mengunduh lengkap lewat offset', async () => {
+    const requests: PullInput[] = []
+    const legacy: SyncTransport = {
+      ...directTransport,
+      pull: async (input) => {
+        requests.push(input)
+        // An older server ignores `after` and does not send `nextAfter`.
+        const { after: _ignored, ...legacyInput } = input
+        const { nextAfter: _dropped, ...legacyAnswer } = await directTransport.pull(legacyInput)
+        return legacyAnswer
+      },
+    }
+
+    await pullAllData(repo, legacy, { chunkSize: 1 })
+
+    expect(requests.every((request) => request.after === undefined)).toBe(true)
+    expect(await repo.db.items.count()).toBe(2)
+    expect(await repo.db.vendors.count()).toBe(1)
+  })
+
+  it('barang yang dinonaktifkan di tengah unduhan tidak membuat barang lain terlewat', async () => {
+    let itemChunks = 0
+    const flaky: SyncTransport = {
+      ...directTransport,
+      pull: async (input) => {
+        const answer = await directTransport.pull(input)
+        if (input.kind === 'items') {
+          itemChunks += 1
+          if (itemChunks === 1) {
+            // The ERP deactivates the item that was just delivered. With OFFSET paging the next
+            // chunk would start one row too far and skip 4000002.
+            await getDb().execute(
+              sql`UPDATE pos_item_master SET is_active = 0 WHERE item_master_id = 4000001`,
+            )
+          }
+        }
+        return answer
+      },
+    }
+
+    await pullAllData(repo, flaky, { chunkSize: 1 })
+
+    expect(await repo.db.items.get(FIXTURE.item.I2)).toBeDefined()
+  })
+
+  it('berhenti dengan error bila server kehilangan keyset di tengah unduhan, dan data lama utuh', async () => {
+    await pullAllData(repo, directTransport)
+    const before = await repo.masterCounts()
+    let itemChunks = 0
+    const downgraded: SyncTransport = {
+      ...directTransport,
+      pull: async (input) => {
+        const answer = await directTransport.pull(input)
+        if (input.kind !== 'items') return answer
+        itemChunks += 1
+        if (itemChunks === 1) return answer
+        const { nextAfter: _gone, ...withoutKey } = answer
+        return withoutKey
+      },
+    }
+
+    await expect(pullAllData(repo, downgraded, { chunkSize: 1 })).rejects.toThrow(
+      'Jawaban server tidak lengkap',
+    )
+    expect(await repo.masterCounts()).toEqual(before)
+  })
+
+  it('berhenti dengan error bila nextAfter tidak maju, bukan mengulang tanpa akhir', async () => {
+    const stuck: SyncTransport = {
+      ...directTransport,
+      pull: async (input) => {
+        const answer = await directTransport.pull(input)
+        if (input.kind !== 'items') return answer
+        return { ...answer, nextAfter: '4000001' }
+      },
+    }
+
+    await expect(pullAllData(repo, stuck, { chunkSize: 1 })).rejects.toThrow('Server tidak maju')
+  })
+})
+
+describe('syncOutbox: persiapan kirim massal', () => {
+  /** A finalized session for one PO, with one scanned line, ready for syncOutbox. */
+  async function finalizedFor(purchaseId: string, invoice: string) {
+    const session = await repo.createSession({
+      purchaseId,
+      userId: FIXTURE.user.ACTIVE,
+      deviceId: DEVICE,
+      receiveDate: toLocalDateTime(new Date()),
+    })
+    const scan = await addScannedItem(repo, session.sessionId, purchaseId, '22001771', 2)
+    expect(scan.ok).toBe(true)
+    await repo.finalizeSession(session.sessionId, {
+      invoiceNumber: invoice,
+      doNumber: `DO-${invoice}`,
+      receiveDate: session.receiveDate,
+    })
+    return session
+  }
+
+  it('menandai semua sesi yang dikirim sebagai SYNCING selama push berlangsung', async () => {
+    await pullAllData(repo, directTransport)
+    const a = await finalizedFor(FIXTURE.purchase.CHECKED, 'INV-1')
+    const b = await finalizedFor(FIXTURE.purchase.CHECKED, 'INV-2')
+    const c = await finalizedFor(FIXTURE.purchase.CHECKED_OTHER_LOC, 'INV-3')
+    let statusesDuringPush: string[] = []
+    let sentCount = 0
+    const stub: SyncTransport = {
+      ...directTransport,
+      push: async (input) => {
+        sentCount = input.sessions.length
+        const rows = await repo.db.sessions.bulkGet(input.sessions.map((s) => s.sessionId))
+        statusesDuringPush = rows.map((row) => row?.status ?? 'HILANG')
+        throw new Error('Koneksi putus')
+      },
+    }
+
+    const outcome = await syncOutbox(repo, stub)
+
+    expect(sentCount).toBe(3)
+    expect(statusesDuringPush).toEqual([
+      SESSION_STATUS.SYNCING,
+      SESSION_STATUS.SYNCING,
+      SESSION_STATUS.SYNCING,
+    ])
+    expect(outcome.attempted).toBe(3)
+    expect(outcome.failed).toBe(3)
+    for (const session of [a, b, c]) {
+      expect((await repo.getSession(session.sessionId))?.status).toBe(SESSION_STATUS.FAILED)
+    }
+  })
+
+  it('sesi yang PO-nya tidak ada di perangkat ditandai gagal dan tidak ikut dikirim', async () => {
+    await pullAllData(repo, directTransport)
+    const kept = await finalizedFor(FIXTURE.purchase.CHECKED, 'INV-1')
+    const orphan = await finalizedFor(FIXTURE.purchase.CHECKED_OTHER_LOC, 'INV-2')
+    await repo.db.purchases.delete(FIXTURE.purchase.CHECKED_OTHER_LOC)
+    let sentIds: string[] = []
+    const stub: SyncTransport = {
+      ...directTransport,
+      push: async (input) => {
+        sentIds = input.sessions.map((s) => s.sessionId)
+        throw new Error('Koneksi putus')
+      },
+    }
+
+    await syncOutbox(repo, stub)
+
+    expect(sentIds).toEqual([kept.sessionId])
+    const failedOrphan = await repo.getSession(orphan.sessionId)
+    expect(failedOrphan?.status).toBe(SESSION_STATUS.FAILED)
+    expect(failedOrphan?.lastError).toBe('Data PO tidak tersedia di device.')
+  })
+
+  it('batas ukuran push: sesi yang tidak muat tetap di antrean, satu sesi selalu ikut', async () => {
+    await pullAllData(repo, directTransport)
+    const a = await finalizedFor(FIXTURE.purchase.CHECKED, 'INV-1')
+    const b = await finalizedFor(FIXTURE.purchase.CHECKED, 'INV-2')
+    const c = await finalizedFor(FIXTURE.purchase.CHECKED_OTHER_LOC, 'INV-3')
+    const pending = await repo.outboxSessions()
+    const oneSize = JSON.stringify((await buildPayloads(repo, pending.slice(0, 1)))[0]).length
+
+    // Room for two payloads of this size, not three: the third waits for the next sync.
+    const two = await buildPayloads(repo, pending, oneSize * 2 + 10)
+    expect(two.map((payload) => payload.sessionId)).toEqual([a.sessionId, b.sessionId])
+
+    // A limit below one payload still lets the first one go, so a large session is never stuck.
+    const one = await buildPayloads(repo, pending, 1)
+    expect(one.map((payload) => payload.sessionId)).toEqual([a.sessionId])
+
+    // Left out is not failed: nothing was written to the sessions that did not fit.
+    expect((await repo.getSession(c.sessionId))?.status).toBe(SESSION_STATUS.PENDING)
+  })
+})
+
+describe('validasi baris hasil pull (klien)', () => {
+  /** A transport that rewrites the rows of one kind, otherwise like the real server. */
+  function rewriting(
+    kind: string,
+    change: (rows: PullResult['rows']) => PullResult['rows'],
+  ): SyncTransport {
+    return {
+      ...directTransport,
+      pull: async (input) => {
+        const answer = await directTransport.pull(input)
+        return input.kind === kind ? { ...answer, rows: change(answer.rows) } : answer
+      },
+    }
+  }
+
+  it('pullAllData gagal dengan pesan jelas bila satu kolom hilang, dan data lama utuh', async () => {
+    await pullAllData(repo, directTransport)
+    const before = await repo.masterCounts()
+    const broken = rewriting('purchases', (rows) =>
+      rows.map(({ vendorName: _gone, ...rest }) => rest),
+    )
+
+    await expect(pullAllData(repo, broken)).rejects.toThrow(
+      'Data "purchases" dari server tidak sesuai',
+    )
+    expect(await repo.masterCounts()).toEqual(before)
+  })
+
+  it('refreshPurchases gagal dengan pesan jelas dan daftar PO lama utuh', async () => {
+    await pullAllData(repo, directTransport)
+    const broken = rewriting('purchaseItems', (rows) => rows.map((row) => ({ ...row, qty: 10 })))
+
+    await expect(refreshPurchases(repo, broken)).rejects.toThrow('Data "purchaseItems"')
+    expect(await repo.db.purchases.count()).toBe(2)
+    expect(await repo.db.purchaseItems.count()).toBe(4)
+  })
+
+  it('menerima PO dengan ID kosong (data ERP kotor) tanpa menggagalkan unduhan', async () => {
+    const dirty = rewriting('purchases', (rows) => rows.map((row) => ({ ...row, vendorId: '' })))
+
+    await pullAllData(repo, dirty)
+
+    const first = (await repo.listPurchases())[0]
+    expect(first?.vendorId).toBe('')
+    expect(await repo.db.purchases.count()).toBe(2)
+  })
+
+  it('membuang kolom tambahan dari server sebelum disimpan', async () => {
+    const newer = rewriting('items', (rows) => rows.map((row) => ({ ...row, kolomBaru: 'x' })))
+
+    await pullAllData(repo, newer)
+
+    const stored = await repo.db.items.get(FIXTURE.item.I1)
+    expect(stored).toBeDefined()
+    expect(stored && 'kolomBaru' in stored).toBe(false)
   })
 })
