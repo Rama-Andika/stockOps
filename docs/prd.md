@@ -514,6 +514,8 @@ komentar di kode tidak menyebut ID aturan, melainkan menjelaskan aturannya sendi
 | NF-8 | Usability | UI keypad-first: font besar, tombol besar, kontras baik, navigasi keyboard, field scan selalu siap (auto-focus), minim ketikan manual. |
 | NF-9 | Kemudahan pemulihan | Aplikasi dapat pulih setelah paksa ditutup (data sesi berjalan tidak hilang). |
 | NF-10 | Operasional | Aplikasi terpasang sebagai PWA dan dapat di-lockdown (kiosk) di device; konfigurasi scanner perangkat terdokumentasi untuk tim IT. |
+| NF-11 | Beban & skala sinkron | Banyak PDT boleh mengirim bersamaan: sesi diproses paling banyak 3 sekaligus per proses dan sisanya mengantre (tidak gagal); satu push mencari semua sesinya yang sudah tersimpan dengan satu kueri; kueri yang membaca riwayat penerimaan memakai indeks yang ada, dan indeks tambahan hanya disediakan lewat berkas SQL untuk DBA. Lama push dan lama menunggu antrean tercatat di log server. |
+| NF-12 | Ketahanan login | Percobaan login online yang gagal berulang untuk satu ID diperlambat bertahap (3 percobaan bebas, lalu jeda 1, 2, 4 ... maksimal 60 detik); ID dihitung tanpa membedakan huruf besar-kecil, aksen, atau spasi di ujung; hitungan hanya di memori proses, tidak per alamat IP. |
 
 ---
 
@@ -741,6 +743,7 @@ Produk dianggap selesai bila semua terpenuhi:
 | 1.2 | 26 September 2026 | Menetralkan sebutan perangkat target (dari model spesifik menjadi "perangkat PDT") dan menghapus referensi alat scanner vendor-specific, agar aplikasi tidak terikat pada satu model perangkat. |
 | 1.3 | 7 Oktober 2026 | Menambahkan FR-8.3: layar diagnostik + ekspor CSV lokal, dengan ring buffer 2000 entri. Cakupan log dibatasi pada kejadian jaringan dan teknis; jejak kredensial dan aksi operator sengaja tidak dicatat, dan barcode tidak pernah masuk ke log. |
 | 1.4 | 25 November 2026 | Menambahkan FR-8.4: log server terstruktur dengan request id yang tercatat juga di device, rujukan kode pada error server, laporan error browser ke log server, dan penerapan lewat Docker. |
+| 1.5 | 2 Desember 2026 | Menambahkan NF-11 dan NF-12: beban dan skala sinkron (antrean sesi, pencarian sesi satu kali per push, indeks yang disediakan lewat berkas SQL untuk DBA) dan ketahanan login (jeda bertahap per ID). |
 
 
 ---
@@ -767,3 +770,5 @@ Konvensinya ada di `CLAUDE.md`, bagian "What this is".
 | NF-7 — Integritas ID antar penulis | `src/core/identity/ids.ts`, `src/server/env.ts` (`assertDistinctAppIdx`) |
 | NF-8 — Keypad-first (font & tombol besar, kontras, navigasi keyboard) | `src/styles/app.css`, `src/features/receiving/cockpit/scan-bar.tsx`, `src/ui/numeric-pad.tsx`, `src/platform/scan-focus.ts`, `src/platform/theme.ts` |
 | NF-10 — PWA & operasional | `public/sw.js`, `src/app/pwa.ts`, `src/app/update-banner.tsx`, `scripts/stamp-sw.mjs`, `docs/pdt-keymap.md` |
+| NF-11 — Beban & skala sinkron | `src/server/db/limiter.ts`, `src/server/services/sync-service.ts` (`SYNC_MAX_CONCURRENT_SESSIONS`, `findExistingReceives`, `writeReceiveDocument`), `src/server/services/pull-service.ts` (`getReceivedAggregate`), `scripts/sql/stockops-indexes.sql`, `scripts/perf-probe.mjs` |
+| NF-12 — Ketahanan login | `src/server/services/login-throttle.ts`, `src/server/services/auth-service.ts` (`loginOnline`) |

@@ -83,6 +83,7 @@ Menghapus data demo: `npm run db:seed:clean`.
 | `npm run test:coverage` | Test + laporan cakupan. |
 | `npm run db:test:setup` / `db:test:teardown` | Buat/hapus schema uji `stockops_test`. |
 | `npm run db:seed` / `npm run db:seed:clean` | Pasang/hapus data demo pada DB `demo`. |
+| `npm run perf:probe` | Hanya DB pengembangan: isi riwayat tiruan lalu cetak waktu push dan unduhan; `-- --clean` menghapusnya (bagian 6.5). |
 
 ---
 
@@ -499,6 +500,16 @@ Isi `stockops.env` memuat `APP_ENV=staging` (atau `production`) dan, bila ingin 
 `LOG_TO_FILE=1` dengan `LOG_DIR` berupa path absolut yang bisa ditulis `User` di atas. Jangan
 menjalankan server dengan `nohup node ... > out.log`: berkas itu tumbuh tanpa batas karena standard
 output tidak dirotasi oleh aplikasi.
+
+### 6.5 Beban sinkron, batas login, dan indeks
+
+**Banyak PDT mengirim bersamaan.** Satu sesi penerimaan memegang 3 koneksi database selama berjalan (dua kunci bernama dan satu transaksi), dan pool berisi 15 koneksi. Karena itu sesi diproses paling banyak 3 sekaligus per proses; sesi lain mengantre, lebih lambat tetapi tidak gagal. Tanpa antrean, 8 push bersamaan memakan 20 detik dan separuhnya gagal, dan 12 push bersamaan gagal semua. Satu server MariaDB yang dipakai beberapa tenant harus punya `max_connections` di atas jumlah tenant x 15 (periksa dengan `SHOW VARIABLES LIKE 'max_connections'`). Baris log `push selesai` memuat `durationMs` (lama satu push) dan `waitedMs` (lama sesinya mengantre); ukuran satu push (sampai 200 sesi) baru diturunkan bila angka itu dari push nyata mendekati batas waktu nginx.
+
+**Riwayat yang besar.** Tabel `pos_receive` dan `pos_receive_item` menyimpan seluruh riwayat penerimaan perusahaan, dan dua kueri sinkron membacanya tanpa indeks. Aplikasi tetap benar tanpa indeks, hanya lebih lambat; dua indeks yang disiapkan di `scripts/sql/stockops-indexes.sql` mempercepatnya (jumlah sudah-diterima 4 detik menjadi 4 milidetik, nomor urut dokumen 0,4 detik menjadi 1 milidetik). Indeks dibuat **dengan tangan oleh owner atau DBA ERP, tidak pernah oleh aplikasi**: kirim dulu `stockops-indexes-check.sql` (hanya membaca; angka terakhirnya harus 0), jalankan `stockops-indexes.sql`, dan simpan `stockops-indexes-rollback.sql` untuk membatalkan. Draf permintaan ke DBA ada di [docs/invariants/sync-concurrency.md](docs/invariants/sync-concurrency.md).
+
+**Batas percobaan login.** Percobaan login online yang gagal berulang untuk satu ID diperlambat: 3 kegagalan pertama tanpa jeda, lalu percobaan berikutnya harus menunggu 1, 2, 4 ... detik sampai maksimal 60 detik; selama menunggu, password yang benar pun ditolak. ID dihitung tanpa membedakan huruf besar-kecil, aksen, dan spasi di ujung. Hitungan ada di memori satu proses, bukan per alamat IP (proyek ini dipasang dengan dan tanpa Docker), jadi orang luar bisa membuat satu ID menunggu dengan sengaja salah tebak; merestart server menghapus semua hitungan.
+
+**Mengukur.** `npm run perf:probe` (hanya database pengembangan; butuh `npm run db:seed` lebih dulu) mengisi ratusan ribu baris tiruan lalu mencetak lama push satu sesi, agregat unduhan, dan 12 push bersamaan, sebelum dan sesudah pengisian. `npm run perf:probe -- --clean` menghapus persis baris yang dibuatnya. Skrip menolak jalan bila `DB_HOST` bukan komputer ini atau `APP_ENV` berisi staging atau production.
 
 ## 7. Keterbatasan yang Disadari
 
