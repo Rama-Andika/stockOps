@@ -2,7 +2,7 @@ import { and, eq, gte, inArray, like, lte, or, sql } from 'drizzle-orm'
 import { getDb, withNamedLock, type Database } from '~/server/db/client'
 import { invalidateCache } from '~/server/db/cache'
 import { createLimiter } from '~/server/db/limiter'
-import { rowsOf } from '~/server/db/rows'
+import { rowsOf, str } from '~/server/db/rows'
 import {
   documentHistory,
   posItemMaster,
@@ -83,10 +83,6 @@ const RECEIVE_ITEM_INSERT_CHUNK = 500
 const IDEMPOTENCY_WINDOW_MS = 5 * 60_000
 
 type Row = Record<string, unknown>
-
-function str(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value)
-}
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`)

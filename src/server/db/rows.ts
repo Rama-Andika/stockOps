@@ -16,3 +16,8 @@ export function rowsOf<T extends Record<string, unknown>>(result: unknown): T[] 
   }
   return []
 }
+
+/** A database value as text: null and undefined become '', anything else is turned into a string. */
+export function str(value: unknown): string {
+  return value === null || value === undefined ? '' : String(value)
+}

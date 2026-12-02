@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { getDb, type Database } from '~/server/db/client'
 import { memoize } from '~/server/db/cache'
-import { rowsOf } from '~/server/db/rows'
+import { rowsOf, str } from '~/server/db/rows'
 import { PULLABLE_PURCHASE_STATUS } from '~/core/contracts/constants'
 import type { PullCell, PullKind, PullResult } from '~/core/contracts/schemas'
 
@@ -9,10 +9,6 @@ const RECEIVED_AGGREGATE_CACHE_KEY = 'receivedAggregate'
 const RECEIVED_AGGREGATE_TTL_MS = 10_000
 
 type Row = Record<string, unknown>
-
-function str(value: unknown): string {
-  return value === null || value === undefined ? '' : String(value)
-}
 
 function nullableStr(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value)

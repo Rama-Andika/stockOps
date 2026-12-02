@@ -982,11 +982,12 @@ export class LocalRepository {
         if (result.lines) {
           const serverExcess = new Map<string, number>()
           for (const line of result.lines) serverExcess.set(line.purchaseItemId, line.excess)
-          for (const line of lines) {
-            const excess = serverExcess.get(line.purchaseItemId)
-            if (excess === undefined) continue
-            await this.db.sessionItems.put({ ...line, serverExcess: excess })
-          }
+          await this.db.sessionItems.bulkPut(
+            lines.flatMap((line) => {
+              const excess = serverExcess.get(line.purchaseItemId)
+              return excess === undefined ? [] : [{ ...line, serverExcess: excess }]
+            }),
+          )
         }
 
         // Fix for "Received" regression bug: once SYNCED, the session qty leaves
@@ -995,15 +996,21 @@ export class LocalRepository {
         // overwrites it. Skipped on replay: the document came from an earlier request
         // whose qty may already be in the snapshot, so sync() refreshes the PO list instead.
         if (result.replay) return
+        // Summed per PO line first, so a PO line that appears twice still gets both quantities.
+        const addedByPurchaseItem = new Map<string, number>()
         for (const line of lines) {
-          const purchaseItem = await this.db.purchaseItems.get(line.purchaseItemId)
-          if (!purchaseItem) continue
-          const current = Number(purchaseItem.receivedQty ?? 0)
-          await this.db.purchaseItems.put({
-            ...purchaseItem,
-            receivedQty: String(dec2(current + line.qty)),
-          })
+          const added = addedByPurchaseItem.get(line.purchaseItemId) ?? 0
+          addedByPurchaseItem.set(line.purchaseItemId, dec2(added + line.qty))
         }
+        const purchaseItems = await this.db.purchaseItems.bulkGet([...addedByPurchaseItem.keys()])
+        await this.db.purchaseItems.bulkPut(
+          purchaseItems.flatMap((purchaseItem) => {
+            if (!purchaseItem) return []
+            const current = Number(purchaseItem.receivedQty ?? 0)
+            const added = addedByPurchaseItem.get(purchaseItem.purchaseItemId) ?? 0
+            return [{ ...purchaseItem, receivedQty: String(dec2(current + added)) }]
+          }),
+        )
       },
     )
   }
@@ -1055,9 +1062,7 @@ export class LocalRepository {
       'rw',
       [this.db.sessions, this.db.sessionItems, this.db.meta],
       async () => {
-        for (const id of ids) {
-          await this.db.sessionItems.where('sessionId').equals(id).delete()
-        }
+        await this.db.sessionItems.where('sessionId').anyOf(ids).delete()
         await this.db.sessions.bulkDelete(ids)
         // This is the path most sessions actually take (synced, then cleared from Settings), so
         // without it the tab keys leak for the overwhelming majority of sessions.
@@ -1083,8 +1088,12 @@ export class LocalRepository {
 
   /* --------- Progress: how much of a PO has been received so far --------- */
 
-  async getPurchaseProgress(purchaseId: string): Promise<PurchaseProgress> {
-    const items = await this.getPurchaseItems(purchaseId)
+  async getPurchaseProgress(
+    purchaseId: string,
+    // The PO lines, when the caller has just read them: they are then not read a second time.
+    preloadedItems?: LocalPurchaseItem[],
+  ): Promise<PurchaseProgress> {
+    const items = preloadedItems ?? (await this.getPurchaseItems(purchaseId))
     const sessions = await this.db.sessions.where('purchaseId').equals(purchaseId).toArray()
     const pendingSessions = sessions.filter(
       (session) =>
@@ -1139,21 +1148,28 @@ export class LocalRepository {
   async getPurchaseDetail(purchaseId: string): Promise<PurchaseDetail> {
     const purchase = await this.getPurchase(purchaseId)
     const rawItems = await this.getPurchaseItems(purchaseId)
-    const progress = await this.getPurchaseProgress(purchaseId)
-    const items = await Promise.all(
-      rawItems.map(async (item) => {
-        const itemProgress = progress.items.get(item.purchaseItemId)
-        return {
-          ...item,
-          item: await this.getItemMaster(item.itemMasterId),
-          orderedQty: itemProgress?.orderedQty ?? Number(item.qty ?? 0),
-          serverReceivedQty: itemProgress?.serverReceivedQty ?? 0,
-          localPendingQty: itemProgress?.localPendingQty ?? 0,
-          totalReceivedQty: itemProgress?.totalReceivedQty ?? 0,
-          progress: itemProgress?.progress ?? progressOf(0, 0),
-        }
-      }),
-    )
+    const progress = await this.getPurchaseProgress(purchaseId, rawItems)
+    // One read for the master data of every line, instead of one read per line. A live query
+    // runs this again at every change of a table it touched, so a read per line is paid each time.
+    const masters = await this.db.items.bulkGet([
+      ...new Set(rawItems.map((item) => item.itemMasterId)),
+    ])
+    const masterById = new Map<string, LocalItem>()
+    for (const master of masters) {
+      if (master) masterById.set(master.itemMasterId, master)
+    }
+    const items = rawItems.map((item) => {
+      const itemProgress = progress.items.get(item.purchaseItemId)
+      return {
+        ...item,
+        item: masterById.get(item.itemMasterId),
+        orderedQty: itemProgress?.orderedQty ?? Number(item.qty ?? 0),
+        serverReceivedQty: itemProgress?.serverReceivedQty ?? 0,
+        localPendingQty: itemProgress?.localPendingQty ?? 0,
+        totalReceivedQty: itemProgress?.totalReceivedQty ?? 0,
+        progress: itemProgress?.progress ?? progressOf(0, 0),
+      }
+    })
     return { purchase, items, progress }
   }
 
