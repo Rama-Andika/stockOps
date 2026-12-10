@@ -1,17 +1,30 @@
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { localRepo, sessionTabKey } from '~/data/local-repo'
 import { useSessionData } from '~/features/receiving/hooks/use-session-data'
 import { useAppStore } from '~/app/store/app-store'
 import { toast } from '~/platform/toast'
 import { AppBar } from '~/app/app-bar'
 import { ConfirmButton } from '~/ui/confirm-button'
+import {
+  ExpiredDateField,
+  expiredDateFieldId,
+  skipSlashOnBackspace,
+} from '~/features/receiving/review/expired-date-field'
 import { ReviewSummary } from '~/features/receiving/review/review-summary'
 import { VendorDocCard } from '~/features/receiving/session/vendor-doc-card'
-import { Button, Card, EmptyState, Loading, Notice } from '~/ui/primitives'
+import { Button, Card, EmptyState, inputClass, Loading, Notice } from '~/ui/primitives'
 import { SESSION_STATUS } from '~/core/contracts/constants'
 import { isOwnedBy, ownerName } from '~/features/receiving/logic/session-owner'
 import { formatQty } from '~/core/format'
+import {
+  checkExpiredDateIso,
+  checkExpiredDateText,
+  formatExpiredDate,
+  latestExpiredDateIso,
+  maskExpiredDateInput,
+  toLocalDateIso,
+} from '~/core/receiving/expired-date'
 import { toLocalDateTime } from '~/core/receiving/receive-date'
 
 /**
@@ -19,6 +32,13 @@ import { toLocalDateTime } from '~/core/receiving/receive-date'
  * features/receiving/cockpit/session-tabs.tsx.
  */
 type SessionTabTarget = 'scan' | 'items'
+
+/** A copy of the map without one key. */
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...map }
+  delete next[key]
+  return next
+}
 
 /**
  * Step 2 of receiving: read back what was counted, fill in the vendor's document numbers, send.
@@ -52,6 +72,30 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
   const [invoiceError, setInvoiceError] = useState(false)
   const [doNumberError, setDoNumberError] = useState(false)
   const [sending, setSending] = useState(false)
+  // Expiry dates. `texts` holds ONLY what the operator typed and has not been saved yet, by line
+  // id; a line without an entry shows its stored date. `errors` holds the message under a field.
+  const [texts, setTexts] = useState<Record<string, string>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [bulkText, setBulkText] = useState('')
+  const [bulkError, setBulkError] = useState('')
+
+  // The device or browser Back button closes this screen with no blur and without going through
+  // `saveDraftAndLeave`, so whatever valid date is still unsaved is written on the way out.
+  const unsavedTexts = useRef(texts)
+  unsavedTexts.current = texts
+  useEffect(
+    () => () => {
+      const today = toLocalDateIso(new Date())
+      for (const [lineId, text] of Object.entries(unsavedTexts.current)) {
+        const result = checkExpiredDateText(text, today)
+        if (!result.ok) continue
+        localRepo
+          .setLineExpiredDate(lineId, result.value)
+          .catch(() => toast('danger', 'Tanggal gagal disimpan. Coba lagi.'))
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     if (session) {
@@ -69,10 +113,92 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
     void navigate({ to: '/sessions/$sessionId', params: { sessionId } })
   }
 
+  const today = toLocalDateIso(new Date())
+
+  const typeDate = (lineId: string, raw: string) => {
+    setTexts((previous) => ({ ...previous, [lineId]: maskExpiredDateInput(raw) }))
+    setErrors((previous) => without(previous, lineId))
+  }
+
+  /**
+   * Validates what was typed for one line and, when it is fine, saves it (empty text saves null:
+   * "no expiry date"). Returns false when the text is not a usable date; the message then shows
+   * under the field and nothing is saved. Throws when the write itself fails.
+   */
+  const commitDate = async (lineId: string, text: string): Promise<boolean> => {
+    const result = checkExpiredDateText(text, today)
+    if (!result.ok) {
+      setErrors((previous) => ({ ...previous, [lineId]: result.message }))
+      return false
+    }
+    await localRepo.setLineExpiredDate(lineId, result.value)
+    setTexts((previous) => without(previous, lineId))
+    return true
+  }
+
+  /**
+   * Commits every date that was typed but not saved yet and returns the ids of the lines whose
+   * text is not a valid date. Needed because the send button is a press-and-hold: a touch release
+   * can come after the hold has already finished, so a field is not guaranteed to have lost focus
+   * (and saved itself on blur) by the time the screen has to read the dates.
+   */
+  const flushDates = async (): Promise<string[]> => {
+    const bad: string[] = []
+    for (const [lineId, text] of Object.entries(texts)) {
+      if (!(await commitDate(lineId, text))) bad.push(lineId)
+    }
+    return bad
+  }
+
+  const pickDate = async (lineId: string, iso: string) => {
+    const result = checkExpiredDateIso(iso, today)
+    if (!result.ok) {
+      setTexts((previous) => ({ ...previous, [lineId]: formatExpiredDate(iso) }))
+      setErrors((previous) => ({ ...previous, [lineId]: result.message }))
+      return
+    }
+    await localRepo.setLineExpiredDate(lineId, result.value)
+    setTexts((previous) => without(previous, lineId))
+    setErrors((previous) => without(previous, lineId))
+  }
+
+  const applyDateToEmptyLines = async () => {
+    const result = checkExpiredDateText(bulkText, today)
+    if (!result.ok) {
+      setBulkError(result.message)
+      return
+    }
+    if (result.value === null) {
+      setBulkError('Isi tanggalnya dulu.')
+      return
+    }
+    try {
+      const changed = await localRepo.applyExpiredDateToEmptyLines(session.sessionId, result.value)
+      // Whatever was half-typed on a line that was empty is replaced by the date just applied.
+      const emptyIds = lines.filter((line) => !line.expiredDate).map((line) => line.lineId)
+      setTexts((previous) => emptyIds.reduce((rest, lineId) => without(rest, lineId), previous))
+      setErrors((previous) => emptyIds.reduce((rest, lineId) => without(rest, lineId), previous))
+      setBulkText('')
+      setBulkError('')
+      if (changed === 0) toast('info', 'Tidak ada baris yang masih kosong.')
+      else toast('success', `Tanggal diterapkan ke ${changed} baris.`)
+    } catch {
+      toast('danger', 'Tanggal gagal disimpan. Coba lagi.')
+    }
+  }
+
   // Everything that leaves this screen saves the draft first: this is its own route, so going
   // back unmounts it and the typed numbers would be gone. In the old three-tab cockpit the same
   // state survived a tab switch because the route component never unmounted.
   const saveDraftAndLeave = async (openTab?: SessionTabTarget) => {
+    // Valid dates typed but not saved yet are saved; text that is not a valid date is dropped with
+    // the screen, since it was never a date to begin with.
+    try {
+      await flushDates()
+    } catch {
+      toast('danger', 'Tanggal kedaluwarsa gagal disimpan. Jangan keluar dulu — coba lagi.')
+      return
+    }
     try {
       await localRepo.updateSessionDraft(session.sessionId, {
         invoiceNumber: invoice.trim(),
@@ -156,7 +282,29 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
       void saveDraftAndLeave('scan')
       return
     }
+    // A date still sitting in the bulk field was never applied; sending now would drop it without
+    // a word, and a sent session cannot be edited on the device.
+    if (bulkText) {
+      toast('danger', 'Tanggal di isian atas belum diterapkan. Tekan Terapkan atau kosongkan.')
+      document.getElementById('ed-bulk')?.focus()
+      return
+    }
     setSending(true)
+    // Dates first: a text that is not a date stops the send here, on the row that needs fixing.
+    let badLineIds: string[]
+    try {
+      badLineIds = await flushDates()
+    } catch {
+      setSending(false)
+      toast('danger', 'Tanggal kedaluwarsa gagal disimpan. Coba lagi.')
+      return
+    }
+    if (badLineIds.length > 0) {
+      setSending(false)
+      toast('danger', 'Ada tanggal kedaluwarsa yang tidak valid. Perbaiki atau kosongkan.')
+      document.getElementById(expiredDateFieldId(badLineIds[0]!))?.focus()
+      return
+    }
     try {
       await localRepo.updateSessionDraft(session.sessionId, {
         invoiceNumber: invoice.trim(),
@@ -252,6 +400,40 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
               ) : null
             }
           >
+            {lines.length > 0 ? (
+              <div className="mb-3 rounded-lg border border-line-soft p-3">
+                <label htmlFor="ed-bulk" className="mb-1 block text-sm font-semibold text-fg-muted">
+                  Tanggal kedaluwarsa untuk semua baris yang masih kosong
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="ed-bulk"
+                    className={`${inputClass} min-w-0 flex-1 tabular-nums ${bulkError ? 'border-danger-line' : 'border-line-strong'}`}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={10}
+                    placeholder="dd/mm/yyyy"
+                    value={bulkText}
+                    aria-invalid={bulkError ? true : undefined}
+                    onKeyDown={skipSlashOnBackspace}
+                    onChange={(event) => {
+                      setBulkText(maskExpiredDateInput(event.target.value))
+                      setBulkError('')
+                    }}
+                  />
+                  <Button
+                    variant="secondary"
+                    className="shrink-0"
+                    onClick={() => void applyDateToEmptyLines()}
+                  >
+                    Terapkan
+                  </Button>
+                </div>
+                {bulkError ? (
+                  <span className="mt-1 block text-xs text-danger-text">{bulkError}</span>
+                ) : null}
+              </div>
+            ) : null}
             <ul className="flex flex-col divide-y divide-line-soft">
               {lines.map((line) => {
                 const item = items[line.itemMasterId]
@@ -282,6 +464,27 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
                         barcode.
                       </p>
                     ) : null}
+                    <ExpiredDateField
+                      id={expiredDateFieldId(line.lineId)}
+                      itemName={item?.name ?? line.itemMasterId}
+                      text={texts[line.lineId] ?? formatExpiredDate(line.expiredDate)}
+                      error={errors[line.lineId]}
+                      min={today}
+                      max={latestExpiredDateIso(today)}
+                      onTextChange={(raw) => typeDate(line.lineId, raw)}
+                      onBlur={() => {
+                        const typed = texts[line.lineId]
+                        if (typed === undefined) return
+                        commitDate(line.lineId, typed).catch(() =>
+                          toast('danger', 'Tanggal gagal disimpan. Coba lagi.'),
+                        )
+                      }}
+                      onPick={(iso) => {
+                        pickDate(line.lineId, iso).catch(() =>
+                          toast('danger', 'Tanggal gagal disimpan. Coba lagi.'),
+                        )
+                      }}
+                    />
                   </li>
                 )
               })}

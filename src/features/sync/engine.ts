@@ -459,6 +459,9 @@ export function buildSessionPayload(
       uomId: line.uomId,
       convQty: line.convQty,
       convFound: line.convFound,
+      // Passed through as it is: `undefined` (omitted by JSON) and `null` mean different things
+      // to the server, so never write `?? null` or `|| undefined` here.
+      expiredDate: line.expiredDate,
     })),
   }
 }

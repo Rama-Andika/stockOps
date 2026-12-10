@@ -21,6 +21,8 @@ export type LogFields = {
   attempts?: number
   /** Number of sessions in a push */
   sessions?: number
+  /** Number of lines of one session that a log line is about */
+  lines?: number
   /** How long a push took from start to answer, in milliseconds */
   durationMs?: number
   /** How long the sessions of a push stood in the queue before they could start, in milliseconds */

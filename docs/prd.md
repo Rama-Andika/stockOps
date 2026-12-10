@@ -318,6 +318,18 @@ Setiap kebutuhan fungsional diberi ID `FR-<fitur>.<nomor>` dan ditulis dalam ben
 - Setelah sinkronisasi sukses, sesi menjadi **read-only** di device.
 - Perubahan atas dokumen tersebut dilakukan di website admin.
 
+#### FR-4.9 — Tanggal kedaluwarsa per baris (opsional)
+**Cerita pengguna:** Sebagai operator gudang, saya ingin mencatat tanggal kedaluwarsa tiap barang yang saya terima, sehingga data kedaluwarsa di ERP berasal dari barang yang benar-benar tiba, bukan dari tanggal penerimaan.
+
+**Kriteria penerimaan:**
+- Di layar **Review & kirim**, tiap baris rekap punya kolom **Tanggal kedaluwarsa (opsional)**. Layar scan tidak berubah.
+- Pengisian lewat ketikan bermasker `dd/mm/yyyy` (garis miring muncul otomatis; 6 angka dibaca `dd/mm/yy` dengan tahun 20yy) atau lewat tombol kalender.
+- Wajib hari penuh dan harus tanggal nyata di kalender. Tanggal **sebelum hari ini ditolak** (hari ini boleh) dan tanggal **lebih dari 10 tahun ke depan ditolak**, dengan pesan di bawah kolom. Kolom dikosongkan berarti barang tanpa tanggal kedaluwarsa.
+- Tanggal disimpan saat kolom kehilangan fokus. Tanggal valid yang belum tersimpan ikut tersimpan saat tombol kirim ditekan dan saat meninggalkan layar review. Tanggal yang tidak valid **memblokir pengiriman** sampai diperbaiki atau dikosongkan.
+- Satu isian tanggal di kartu rekap dapat diterapkan ke semua baris yang masih kosong; baris yang sudah bertanggal tidak ditimpa. Selama isian itu masih terisi dan belum diterapkan, pengiriman **ditahan** sampai diterapkan atau dikosongkan.
+- Satu baris sesi memuat satu tanggal. Barang yang tiba dengan beberapa tanggal kedaluwarsa dalam satu pengiriman di luar cakupan versi ini.
+- Server menulis tanggal itu ke `pos_receive_item.expired_date` sesuai BR-21.
+
 ---
 
 ### F5 — Sinkronisasi Data ke Server (Push / Upload)
@@ -508,6 +520,7 @@ komentar di kode tidak menyebut ID aturan, melainkan menjelaskan aturannya sendi
 | BR-18 | Aplikasi **tidak mengubah schema database admin**; hanya membaca dan menulis tabel yang sudah ada. | `src/server/db/schema.ts` (mirror DDL, tanpa migrasi), `src/core/receiving/memo.ts` (state menumpang kolom teks) |
 | BR-19 | Perubahan `login_id` atau `password` pada `sysuser` wajib dicabut dari semua device pada **kesempatan sinkronisasi berikutnya**. Deteksi dilakukan dengan membandingkan `login_id` dan fingerprint password (HMAC dengan kunci rahasia di server, bukan password plaintext) di sisi server; pencabutan berlaku untuk **semua user yang ter-cache** di tiap device. Aturan ini melengkapi BR-10: BR-10 = batas maksimum offline, BR-19 = pencabutan lebih cepat begitu device online. | `src/server/crypto/credentials.ts`, `src/server/services/auth-service.ts` (`checkCredentialRevocations`), `src/data/local-repo.ts` (`removeCredentialsForUsers`) |
 | BR-20 | Sesi yang ditolak server karena tidak punya akses lokasi (`LOCATION_FORBIDDEN`) **bukan** penolakan permanen: sesi tetap `FAILED` dengan baris scan utuh, ditempatkan di urutan paling belakang antrean kirim, dilewati auto-sync selama jeda 15 menit (sync manual mengabaikan jeda), dan hanya pemilik sesi yang boleh membuangnya dari perangkat. | `src/core/contracts/constants.ts` (`LOCATION_FORBIDDEN_CODE`, `ACCESS_RETRY_BACKOFF_MS`), `src/data/local-repo.ts` (`outboxSessions`, `markFailed`), `src/features/receiving/cockpit/session-cockpit.tsx` |
+| BR-21 | Kolom `pos_receive_item.expired_date` mengikuti tiga keadaan yang tidak boleh dicampur. Baris dari aplikasi lama yang tidak mengirim field `expiredDate` ditulis **tanggal penerimaan** (perilaku sebelum fitur ini). `expiredDate: null` ditulis **NULL**: operator sengaja mengosongkan atau tidak pernah mengisi, karena `finalizeSession` mengubah setiap "belum diputuskan" menjadi `null` saat sesi ditutup. Tanggal nyata ditulis apa adanya, **juga bila sudah lewat** (penolakan tanggal lewat hanya di perangkat). Teks yang bukan tanggal nyata ditulis NULL dan dicatat di log server; server tidak pernah menolak sesi atau push karena tanggal. `expired_check_status` dan `expired_check_id` tetap `0`. | `src/core/receiving/expired-date.ts` (`resolveExpiredDateForWrite`), `src/server/services/sync-service.ts` (`writeReceiveDocument`), `src/data/local-repo.ts` (`finalizeSession`), `src/features/sync/engine.ts` (`buildSessionPayload`), `src/features/receiving/review/session-review.tsx`, `src/features/receiving/review/expired-date-field.tsx` |
 
 ---
 
@@ -585,7 +598,8 @@ Aplikasi membaca/menulis tabel-tabel yang sudah ada di database admin. Ringkasan
 | `qty_purchase` | Faktor konversi `conv_qty` dari `pos_vendor_item` (bukan hasil kali `qty`). Dipakai untuk pembukuan stok. |
 | `conv_unit` | Selalu `1` (pembilang rasio "1 satuan PO = `conv_qty` satuan stok"). |
 | `amount`, `total_amount`, `discount_amount` | Dihitung ulang: harga satuan PO, subtotal, dan diskon diprorata — lihat **12.11**. |
-| `delivery_date`, `expired_date` | Tanggal penerimaan (datetime) dan tanggalnya (date). |
+| `delivery_date` | Tanggal penerimaan (datetime). |
+| `expired_date` | Tanggal kedaluwarsa yang diisi operator di layar review (date); tiga keadaan, lihat **BR-21**: aplikasi lama tanpa field → tanggal penerimaan, dikosongkan → NULL, diisi → tanggal itu. |
 | `status` | **NULL** (sengaja tidak ditulis). |
 | `is_bonus`, `price_import`, `transport`, `bea`, `komisi`, `lain_lain`, `dis_1..4_*`, `ap_coa_id`, `type`, `segment1_id`, `expired_check_*` | Diisi `0` / `0.00`. |
 
@@ -725,6 +739,7 @@ Sumber izin akses lokasi per user dari sistem admin. Aplikasi hanya membaca:
 | 5 | Daftar lokasi yang diizinkan per user disegarkan saat login online dan di setiap sync, sehingga data akses di perangkat bisa setua masa berlaku kredensial offline (`SESSION_TTL_DAYS`). | Keputusan desain sesuai BR-10 & BR-13. |
 | 6 | Konvensi penandaan over-receive memakai kolom `memo`/`note` (karena schema tidak boleh diubah sementara). | **Perlu disepakati format konvensinya dengan tim admin.** |
 | 7 | Password di `sysuser` masih plain text (legacy). Aplikasi tidak mengubah sistem admin; mitigasi keamanan di sisi device saja (hash lokal + 7 hari). | **Risiko diterima, perlu persetujuan client.** |
+| 8 | Perilaku ERP terhadap `expired_date` NULL, dan terhadap `expired_check_status`/`expired_check_id` bernilai `0`, belum diverifikasi dengan tim admin ERP (apakah NULL diterima dan apakah proses pengecekan kedaluwarsa memakai kolom itu). | **Belum diverifikasi; diputuskan diuji di staging lebih dulu.** |
 
 ---
 
@@ -768,6 +783,7 @@ Produk dianggap selesai bila semua terpenuhi:
 | 1.4 | 25 November 2026 | Menambahkan FR-8.4: log server terstruktur dengan request id yang tercatat juga di device, rujukan kode pada error server, laporan error browser ke log server, dan penerapan lewat Docker. |
 | 1.5 | 2 Desember 2026 | Menambahkan NF-11 dan NF-12: beban dan skala sinkron (antrean sesi, pencarian sesi satu kali per push, indeks yang disediakan lewat berkas SQL untuk DBA) dan ketahanan login (jeda bertahap per ID). |
 | 1.6 | 2 Desember 2026 | Akses lokasi per user: menambahkan FR-3.4, menulis ulang BR-13 dan menambahkan BR-20, serta mendokumentasikan tabel `segment*`, `locations`, dan `userLocations`. |
+| 1.7 | 9 Desember 2026 | Menambahkan FR-4.9 dan BR-21: tanggal kedaluwarsa opsional per baris di layar review, validasi di perangkat, dan tiga keadaan nilai `expired_date` di server. |
 
 
 ---
@@ -784,7 +800,7 @@ Konvensinya ada di `CLAUDE.md`, bagian "What this is".
 | FR-2.x — Unduh & segarkan data (penuh, chunking, daftar PO) | `src/server/services/pull-service.ts`, `src/features/sync/engine.ts` (`pullAllData`, `refreshPurchases`), `src/data/local-repo.ts` (`replaceMasterData`, `replacePurchases`) |
 | FR-3.x — Daftar PO, detail, mulai penerimaan | `src/features/purchase-orders/po-list.tsx`, `src/features/purchase-orders/po-detail.tsx`, `src/data/local-repo.ts` (`getPurchaseProgress`), `src/core/receiving/over-receive.ts` (`progressOf`) |
 | FR-3.4 — Akses lokasi per user | `src/core/access/location-ids.ts`, `src/server/services/location-access.ts`, `src/server/services/pull-service.ts` (`resolvePullScope`, `pullChunk`), `src/server/services/auth-service.ts` (`checkCredentialsWithAccess`), `src/server/services/sync-service.ts` (`planSession`), `src/data/local-repo.ts` (`getUserLocationIds`, `outboxSessions`), `src/features/sync/engine.ts` (`refreshAccess`), `src/features/receiving/cockpit/session-cockpit.tsx` |
-| FR-4.x — Sesi penerimaan: scan, qty, jeda, finalisasi | `src/features/receiving/scanning.ts`, `src/data/local-repo.ts`, `src/features/receiving/cockpit/session-cockpit.tsx`, `src/features/receiving/cockpit/cockpit-actions.ts`, `src/features/receiving/cockpit/item-picker.tsx`, `src/features/receiving/session/vendor-doc-card.tsx` |
+| FR-4.x — Sesi penerimaan: scan, qty, jeda, finalisasi | `src/features/receiving/scanning.ts`, `src/data/local-repo.ts`, `src/features/receiving/cockpit/session-cockpit.tsx`, `src/features/receiving/cockpit/cockpit-actions.ts`, `src/features/receiving/cockpit/item-picker.tsx`, `src/features/receiving/session/vendor-doc-card.tsx`, `src/core/receiving/expired-date.ts`, `src/features/receiving/review/expired-date-field.tsx`, `src/features/receiving/review/session-review.tsx` |
 | FR-5.x — Sinkronisasi (FIFO, idempotensi, penomoran, kegagalan, transaksi) | `src/features/sync/engine.ts` (`syncOutbox`), `src/server/services/sync-service.ts`, `src/core/receiving/memo.ts`, `src/core/identity/doc-number.ts`, `src/core/identity/ids.ts` |
 | FR-6.x — Over-receive: hitung, tandai, tampilkan, worklist admin | `src/core/receiving/over-receive.ts`, `src/core/receiving/memo.ts`, `src/server/services/over-receive-worklist.ts` (`overReceiveWorklist`), `src/features/receiving/over-receive/over-receive-worklist.tsx` |
 | FR-7.x — Indikator koneksi, antrian, status sesi | `src/features/sync/sync-status.tsx`, `src/features/receiving/session/session-status-row.tsx`, `src/features/sync/engine.ts` (`countPendingSessions`), `src/core/contracts/constants.ts` (`SESSION_STATUS`) |

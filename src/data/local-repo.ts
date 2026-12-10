@@ -818,6 +818,31 @@ export class LocalRepository {
     })
   }
 
+  /** Sets the expiry date of one line, or clears it with `null` ("no expiry date"). */
+  async setLineExpiredDate(lineId: string, expiredDate: string | null): Promise<void> {
+    await this.db.transaction('rw', [this.db.sessionItems, this.db.sessions], async () => {
+      const line = await this.db.sessionItems.get(lineId)
+      if (!line) return
+      await this.db.sessionItems.put({ ...line, expiredDate })
+      await this.touchSession(line.sessionId)
+    })
+  }
+
+  /**
+   * Gives `expiredDate` to every line of the session that has none yet (`undefined`, `null` or an
+   * empty string) and leaves lines that already have a date alone. Returns how many lines changed.
+   */
+  async applyExpiredDateToEmptyLines(sessionId: string, expiredDate: string): Promise<number> {
+    return this.db.transaction('rw', [this.db.sessionItems, this.db.sessions], async () => {
+      const lines = await this.db.sessionItems.where('sessionId').equals(sessionId).toArray()
+      const empty = lines.filter((line) => !line.expiredDate)
+      if (empty.length === 0) return 0
+      await this.db.sessionItems.bulkPut(empty.map((line) => ({ ...line, expiredDate })))
+      await this.touchSession(sessionId)
+      return empty.length
+    })
+  }
+
   async removeLine(lineId: string): Promise<void> {
     await this.db.transaction('rw', [this.db.sessionItems, this.db.sessions], async () => {
       const line = await this.db.sessionItems.get(lineId)
@@ -851,21 +876,33 @@ export class LocalRepository {
     sessionId: string,
     input: { invoiceNumber: string; doNumber: string; receiveDate: string },
   ): Promise<LocalSession | undefined> {
-    const session = await this.db.sessions.get(sessionId)
-    if (!session) return undefined
-    const updated: LocalSession = {
-      ...session,
-      invoiceNumber: input.invoiceNumber.trim(),
-      doNumber: input.doNumber.trim(),
-      receiveDate: input.receiveDate,
-      status: SESSION_STATUS.PENDING,
-      finalizedAt: nowIso(),
-      lastError: null,
-      failureCode: null,
-      updatedAt: nowIso(),
-    }
-    await this.db.sessions.put(updated)
-    return updated
+    return this.db.transaction('rw', [this.db.sessions, this.db.sessionItems], async () => {
+      const session = await this.db.sessions.get(sessionId)
+      if (!session) return undefined
+      const updated: LocalSession = {
+        ...session,
+        invoiceNumber: input.invoiceNumber.trim(),
+        doNumber: input.doNumber.trim(),
+        receiveDate: input.receiveDate,
+        status: SESSION_STATUS.PENDING,
+        finalizedAt: nowIso(),
+        lastError: null,
+        failureCode: null,
+        updatedAt: nowIso(),
+      }
+      await this.db.sessions.put(updated)
+
+      // "Nobody decided" (undefined) becomes "no expiry date" (null) at the moment the session
+      // closes. If it stayed undefined, `buildSessionPayload` would omit the field, and the server
+      // would read the line as coming from an older app and write the receive day as its expiry.
+      const lines = await this.db.sessionItems.where('sessionId').equals(sessionId).toArray()
+      await this.db.sessionItems.bulkPut(
+        lines
+          .filter((line) => line.expiredDate === undefined)
+          .map((line) => ({ ...line, expiredDate: null })),
+      )
+      return updated
+    })
   }
 
   /**

@@ -32,6 +32,7 @@ import { resolveConvQty, type VendorItemRow } from '~/core/receiving/uom'
 import { computeHeaderFinance, computeLineFinance } from '~/core/money/receive-finance'
 import { dec2 } from '~/core/money/num'
 import { evaluateSession, type LineEvaluation } from '~/core/receiving/over-receive'
+import { resolveExpiredDateForWrite } from '~/core/receiving/expired-date'
 import { sanitizeReceiveDate } from '~/core/receiving/receive-date'
 import {
   LOCATION_FORBIDDEN_CODE,
@@ -716,6 +717,9 @@ async function writeReceiveDocument(
 
       const resultLines: SyncSessionResult['lines'] = []
       const itemRows: Array<typeof posReceiveItem.$inferInsert> = []
+      // The day an older device (one that sends no expiry date at all) still gets, as before.
+      const receiveDay = toMysqlDate(sanitized.parsed)
+      let invalidExpiredCount = 0
       for (let index = 0; index < evaluation.lines.length; index += 1) {
         const line = evaluation.lines[index]!
         const input = session.items[index]!
@@ -735,6 +739,9 @@ async function writeReceiveDocument(
             })
           : null
 
+        const expired = resolveExpiredDateForWrite(input.expiredDate, receiveDay)
+        if (expired.invalid) invalidExpiredCount += 1
+
         itemRows.push({
           receiveItemId: ctx.itemIdGen.next(),
           itemMasterId: BigInt(input.itemMasterId),
@@ -746,7 +753,7 @@ async function writeReceiveDocument(
           uomId: stockUomByItem.get(input.itemMasterId) ?? BigInt(0),
           receiveId,
           purchaseItemId: BigInt(line.purchaseItemId),
-          expiredDate: toMysqlDate(sanitized.parsed),
+          expiredDate: expired.value,
           apCoaId: BigInt(0),
           type: 0,
           companyId: purchase.companyId ?? BigInt(0),
@@ -775,6 +782,13 @@ async function writeReceiveDocument(
         })
 
         resultLines.push(lineResult(input.clientLineId, line, memo))
+      }
+
+      if (invalidExpiredCount > 0) {
+        log.warn(
+          { sessionId: session.sessionId, lines: invalidExpiredCount },
+          'expired_date tidak valid, ditulis NULL',
+        )
       }
 
       // The ids were handed out in the order of the lines, and a replay pairs stored rows with the

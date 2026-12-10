@@ -209,6 +209,11 @@ export const receiveLineInputSchema = z.object({
   uomId: bigintString,
   convQty: z.number().positive(),
   convFound: z.boolean(),
+  // Expiry date of the line, 'YYYY-MM-DD'. Three states that must stay apart: absent (an older
+  // device), null (the operator left it empty on purpose) and a date. The shape is checked by
+  // `resolveExpiredDateForWrite`, NOT here: a strict pattern would make one bad date refuse the
+  // whole push, which holds every other session of the batch hostage.
+  expiredDate: z.string().max(32).nullish(),
 })
 
 export const receiveSessionInputSchema = z.object({

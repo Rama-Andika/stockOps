@@ -26,7 +26,7 @@ import {
   PURCHASES_STALE_META_KEY,
   SESSION_STATUS,
 } from '~/core/contracts/constants'
-import { CREDENTIALS, FIXTURE, grantLocations, seedAll } from '../server/helpers'
+import { CREDENTIALS, FIXTURE, grantLocations, queryRows, seedAll } from '../server/helpers'
 
 /** Transport that calls server services directly (without HTTP). */
 const directTransport: SyncTransport = {
@@ -180,6 +180,64 @@ describe('sinkronisasi end-to-end (klien Dexie <-> server <-> MySQL)', () => {
       })
       expect(replay.results[0]?.code).toBe('IDEMPOTENT_REPLAY')
       expect(replay.results[0]?.receiveId).toBe(synced?.receiveId)
+    })
+  })
+
+  describe('tanggal kedaluwarsa (expired_date)', () => {
+    async function startSessionWithTwoLines() {
+      await pullAllData(repo, directTransport)
+      const session = await repo.createSession({
+        purchaseId: FIXTURE.purchase.CHECKED,
+        userId: FIXTURE.user.ACTIVE,
+        deviceId: DEVICE,
+        receiveDate: toLocalDateTime(new Date()),
+      })
+      await addScannedItem(repo, session.sessionId, session.purchaseId, '22001771', 2)
+      await addScannedItem(repo, session.sessionId, session.purchaseId, '22001773', 1)
+      return session
+    }
+
+    async function finalizeAndSync(sessionId: string, receiveDate: string) {
+      await repo.finalizeSession(sessionId, {
+        invoiceNumber: 'INV-ED',
+        doNumber: 'DO-ED',
+        receiveDate,
+      })
+      const outcome = await syncOutbox(repo, directTransport)
+      expect(outcome.synced).toBe(1)
+    }
+
+    async function expiredDatesOnServer(): Promise<Array<string | null>> {
+      const rows = await queryRows<Record<string, string | null>>(
+        sql`SELECT expired_date FROM pos_receive_item ORDER BY receive_item_id`,
+      )
+      return rows.map((row) => (row.expired_date === null ? null : String(row.expired_date)))
+    }
+
+    it('tanggal yang diisi sampai ke MySQL, baris yang dikosongkan menjadi NULL', async () => {
+      const session = await startSessionWithTwoLines()
+      const [first] = await repo.sessionItems(session.sessionId)
+      await repo.setLineExpiredDate(first!.lineId, '2031-05-20')
+
+      await finalizeAndSync(session.sessionId, session.receiveDate)
+
+      // Lines were written in the order they were scanned; the first has a date, the second none.
+      const dates = await expiredDatesOnServer()
+      expect(dates).toHaveLength(2)
+      expect(dates).toContain('2031-05-20')
+      expect(dates).toContain(null)
+    })
+
+    it('sesi yang tidak pernah disentuh layar review tetap NULL, bukan tanggal terima', async () => {
+      const session = await startSessionWithTwoLines()
+      // Nobody touched the expiry date: both lines are `undefined` until the session closes.
+      expect(
+        (await repo.sessionItems(session.sessionId)).every((l) => l.expiredDate === undefined),
+      ).toBe(true)
+
+      await finalizeAndSync(session.sessionId, session.receiveDate)
+
+      expect(await expiredDatesOnServer()).toEqual([null, null])
     })
   })
 

@@ -769,6 +769,95 @@ describe('sync-service: push, nomor dokumen, namespace ID', () => {
     })
   })
 
+  describe('tanggal kedaluwarsa (expired_date)', () => {
+    /** The one line of the default payload, with the expiry date field set (or left out). */
+    function lineWith(extra: Record<string, unknown>) {
+      const base = (session().items as unknown as Record<string, unknown>[])[0]!
+      return { ...base, ...extra }
+    }
+
+    async function expiredDates(): Promise<Array<string | null>> {
+      const rows = await queryRows<Record<string, string | null>>(
+        sql`SELECT expired_date FROM pos_receive_item ORDER BY receive_item_id`,
+      )
+      return rows.map((row) => (row.expired_date === null ? null : String(row.expired_date)))
+    }
+
+    it('field tidak dikirim (aplikasi lama): tetap tanggal terima', async () => {
+      await syncPush(pushInput([session()]), { now: NOW })
+      expect(await expiredDates()).toEqual(['2025-10-25'])
+    })
+
+    it('tanggal eksplisit ditulis apa adanya', async () => {
+      await syncPush(pushInput([session({ items: [lineWith({ expiredDate: '2027-08-15' })] })]), {
+        now: NOW,
+      })
+      expect(await expiredDates()).toEqual(['2027-08-15'])
+    })
+
+    it('null eksplisit (sengaja dikosongkan) ditulis NULL', async () => {
+      await syncPush(pushInput([session({ items: [lineWith({ expiredDate: null })] })]), {
+        now: NOW,
+      })
+      expect(await expiredDates()).toEqual([null])
+    })
+
+    it('tanggal yang sudah lewat tidak ditolak server', async () => {
+      const result = await syncPush(
+        pushInput([session({ items: [lineWith({ expiredDate: '2020-01-01' })] })]),
+        { now: NOW },
+      )
+      expect(result.results[0]?.status).toBe('SYNCED')
+      expect(await expiredDates()).toEqual(['2020-01-01'])
+    })
+
+    it('tanggal rusak menjadi NULL dan sesinya tetap lolos', async () => {
+      for (const [index, bad] of ['abc', '2027-02-31', '0027-08-15', ''].entries()) {
+        const result = await syncPush(
+          pushInput([
+            session({
+              sessionId: `bbbbbbbb-cccc-4ddd-8eee-00000000000${index}`,
+              items: [lineWith({ expiredDate: bad })],
+            }),
+          ]),
+          { now: NOW },
+        )
+        expect(result.results[0]?.status).toBe('SYNCED')
+        expect(result.results[0]?.code).toBe('OK')
+      }
+      expect(await expiredDates()).toEqual([null, null, null, null])
+    })
+
+    it('tiap baris mendapat tanggalnya sendiri, sesuai urutan baris', async () => {
+      const second = {
+        clientLineId: 'line-2',
+        purchaseItemId: FIXTURE.purchaseItem.PI2,
+        itemMasterId: FIXTURE.item.I2,
+        qty: 2,
+        uomPurchaseId: FIXTURE.uom.PACK,
+        uomId: FIXTURE.uom.PCS,
+        convQty: 1,
+        convFound: false,
+        expiredDate: null,
+      }
+      await syncPush(
+        pushInput([session({ items: [lineWith({ expiredDate: '2027-08-15' }), second] })]),
+        { now: NOW },
+      )
+      expect(await expiredDates()).toEqual(['2027-08-15', null])
+    })
+
+    it('kirim ulang (replay) tidak menulis ulang tanggal', async () => {
+      const first = session({ items: [lineWith({ expiredDate: '2027-08-15' })] })
+      await syncPush(pushInput([first]), { now: NOW })
+      // Same session id, but this time the payload says something else: the stored row must win.
+      const replay = session({ items: [lineWith({ expiredDate: '2029-01-01' })] })
+      const result = await syncPush(pushInput([replay]), { now: NOW })
+      expect(result.results[0]?.code).toBe('IDEMPOTENT_REPLAY')
+      expect(await expiredDates()).toEqual(['2027-08-15'])
+    })
+  })
+
   describe('akses lokasi', () => {
     it('menolak sesi dengan LOCATION_FORBIDDEN bila user tidak punya akses ke lokasi PO', async () => {
       await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L2])

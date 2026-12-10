@@ -178,6 +178,19 @@ export interface LocalSessionItem {
    * `markSynced`.
    */
   serverExcess?: number
+  /**
+   * Expiry date of this line as 'YYYY-MM-DD', typed by the operator on the review screen.
+   *
+   * THREE states, and they must never be merged: `undefined` = nobody has decided yet (every scan
+   * starts here, and so does any line written before this field existed); `null` = the operator
+   * decided there is no expiry date; a string = the date. `finalizeSession` turns every
+   * `undefined` into `null` inside the same transaction that closes the session. That is what
+   * makes the push payload tell a new device (`null`: write NULL) from an old app that sends no
+   * field at all (absent: the server falls back to the receive day).
+   *
+   * Not indexed, so no Dexie version is needed — the same reason as `serverExcess`.
+   */
+  expiredDate?: string | null
   createdAt: string
 }
 
