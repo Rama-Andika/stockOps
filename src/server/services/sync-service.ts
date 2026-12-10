@@ -423,7 +423,7 @@ async function readAlreadyReceived(db: Database, purchaseItemIds: bigint[], item
   // few rows instead of the whole table (measured: 12 ms instead of 4 s on 600 thousand lines).
   // This assumes that a receipt line carries the item of its PO line. planSession guarantees it
   // for every document this app writes; for documents of the admin system the owner checks it once
-  // on the real data (see docs/invariants/sync-concurrency.md).
+  // on the real data (last query of scripts/sql/stockops-indexes-check.sql).
   return db
     .select({
       purchaseItemId: posReceiveItem.purchaseItemId,

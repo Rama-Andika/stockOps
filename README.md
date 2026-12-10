@@ -20,7 +20,7 @@ lalu dikirim ke database pusat saat online.
 | [CLAUDE.md](CLAUDE.md) | Peta arsitektur, perintah, dan invariant lintas-fitur. Dibaca lebih dulu. |
 | [docs/prd.md](docs/prd.md) | Kebutuhan fungsional (`FR-n.n`), non-fungsional (`NF-n`), aturan bisnis (§10), semantik tabel/kolom (§12), peta FR→berkas (§18). |
 | [docs/brd.md](docs/brd.md) | Latar belakang dan proses bisnis. Tanpa ID kebutuhan. |
-| [docs/invariants/](docs/invariants/) | Sembilan esai per-fitur: apa yang rusak kalau aturannya diubah, dan kenapa. |
+| [docs/deploy.md](docs/deploy.md) | Cara deploy ke server, langkah demi langkah. |
 | [docs/pdt-keymap.md](docs/pdt-keymap.md) | Pemetaan tombol perangkat PDT. |
 
 ---
@@ -474,7 +474,7 @@ mencatatnya sebagai `PUSH_TRANSPORT_FAILED`.
 
 **Docker.** `docker-compose.yml` ikut di setiap paket rilis (tanpa Dockerfile). Perintah, variabel,
 rollback, dan cara pindah dari container buatan tangan ada di
-[docs/invariants/docker-deploy.md](docs/invariants/docker-deploy.md). Folder `logs` di samping
+[docs/deploy.md](docs/deploy.md). Folder `logs` di samping
 `stockops.env` dibuat sekali (`mkdir <folder deploy>/logs`) sebelum `up` pertama.
 
 **Tanpa Docker.** Jalankan `npm run serve:staging` atau `serve:production` di bawah pengelola proses
@@ -508,7 +508,7 @@ output tidak dirotasi oleh aplikasi.
 
 **Banyak PDT mengirim bersamaan.** Satu sesi penerimaan memegang 3 koneksi database selama berjalan (dua kunci bernama dan satu transaksi), dan pool berisi 15 koneksi. Karena itu sesi diproses paling banyak 3 sekaligus per proses; sesi lain mengantre, lebih lambat tetapi tidak gagal. Tanpa antrean, 8 push bersamaan memakan 20 detik dan separuhnya gagal, dan 12 push bersamaan gagal semua. Satu server MariaDB yang dipakai beberapa tenant harus punya `max_connections` di atas jumlah tenant x 15 (periksa dengan `SHOW VARIABLES LIKE 'max_connections'`). Baris log `push selesai` memuat `durationMs` (lama satu push) dan `waitedMs` (lama sesinya mengantre); ukuran satu push (sampai 200 sesi) baru diturunkan bila angka itu dari push nyata mendekati batas waktu nginx.
 
-**Riwayat yang besar.** Tabel `pos_receive` dan `pos_receive_item` menyimpan seluruh riwayat penerimaan perusahaan, dan dua kueri sinkron membacanya tanpa indeks. Aplikasi tetap benar tanpa indeks, hanya lebih lambat; dua indeks yang disiapkan di `scripts/sql/stockops-indexes.sql` mempercepatnya (jumlah sudah-diterima 4 detik menjadi 4 milidetik, nomor urut dokumen 0,4 detik menjadi 1 milidetik). Indeks dibuat **dengan tangan oleh owner atau DBA ERP, tidak pernah oleh aplikasi**: kirim dulu `stockops-indexes-check.sql` (hanya membaca; angka terakhirnya harus 0), jalankan `stockops-indexes.sql`, dan simpan `stockops-indexes-rollback.sql` untuk membatalkan. Draf permintaan ke DBA ada di [docs/invariants/sync-concurrency.md](docs/invariants/sync-concurrency.md).
+**Riwayat yang besar.** Tabel `pos_receive` dan `pos_receive_item` menyimpan seluruh riwayat penerimaan perusahaan, dan dua kueri sinkron membacanya tanpa indeks. Aplikasi tetap benar tanpa indeks, hanya lebih lambat; dua indeks yang disiapkan di `scripts/sql/stockops-indexes.sql` mempercepatnya (jumlah sudah-diterima 4 detik menjadi 4 milidetik, nomor urut dokumen 0,4 detik menjadi 1 milidetik). Indeks dibuat **dengan tangan oleh owner atau DBA ERP, tidak pernah oleh aplikasi**: kirim dulu `stockops-indexes-check.sql` (hanya membaca; angka terakhirnya harus 0), jalankan `stockops-indexes.sql`, dan simpan `stockops-indexes-rollback.sql` untuk membatalkan. Yang perlu diminta ke DBA ada di [docs/deploy.md](docs/deploy.md).
 
 **Batas percobaan login.** Percobaan login online yang gagal berulang untuk satu ID diperlambat: 3 kegagalan pertama tanpa jeda, lalu percobaan berikutnya harus menunggu 1, 2, 4 ... detik sampai maksimal 60 detik; selama menunggu, password yang benar pun ditolak. ID dihitung tanpa membedakan huruf besar-kecil, aksen, dan spasi di ujung. Hitungan ada di memori satu proses, bukan per alamat IP (proyek ini dipasang dengan dan tanpa Docker), jadi orang luar bisa membuat satu ID menunggu dengan sengaja salah tebak; merestart server menghapus semua hitungan.
 

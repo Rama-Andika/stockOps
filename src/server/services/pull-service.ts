@@ -62,7 +62,7 @@ function nullableStr(value: unknown): string | null {
  * thousand receipt lines it came to 200 thousand entries and about 125 MB in this Map. Now it is
  * the size of the open POs. The item is filtered as well as the PO line because pos_receive_item
  * has an index on item_master_id and none on purchase_item_id; the same assumption as in
- * syncPush holds: a receipt line carries the item of its PO line (docs/invariants/sync-concurrency.md).
+ * syncPush holds: a receipt line carries the item of its PO line (scripts/sql/stockops-indexes-check.sql).
  *
  * Cached for a few seconds because one chunked pull asks for it on every chunk; the cost is
  * that a PO list may be a moment behind a colleague's just-synced delivery.

@@ -4,7 +4,7 @@
 //   npm run release:pack -- <staging|production> [--base-path <path>] [--skip-build] [--local-only] [--out <folder>]
 //
 // This file only connects the real world (git, the build, the files) to the flow in
-// package-flow.mjs, where every decision is made and tested. See docs/invariants/release-versioning.md.
+// package-flow.mjs, where every decision is made and tested.
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'

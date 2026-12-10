@@ -1,0 +1,3 @@
+# Keep LF on every computer: Biome (a release gate) refuses CRLF, and Git on Windows
+# would otherwise convert on checkout.
+* text=auto eol=lf

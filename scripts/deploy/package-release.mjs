@@ -7,7 +7,7 @@ import { REQUIRED_BUILD_FILES } from './bundle-check.mjs'
  * What goes into a package, relative to the project root. The server only needs the built app, the
  * server script and the helpers it imports, and package.json + package-lock.json so that
  * `npm ci --omit=dev` can install the production dependencies. docker-compose.yml is for servers
- * that run the app in Docker (docs/invariants/docker-deploy.md). No .env file ever goes in: the
+ * that run the app in Docker (docs/deploy.md). No .env file ever goes in: the
  * secrets live on the server.
  */
 export const PAYLOAD = [

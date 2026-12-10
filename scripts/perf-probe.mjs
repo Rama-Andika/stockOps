@@ -9,7 +9,6 @@
 // PERF_ALLOW_DB=<that name>, because an SSH tunnel to a real server also looks local) and the
 // environment is not staging or production (scripts/lib/perf-guard.mjs). The measuring itself is tests/perf/perf-probe.perf.ts,
 // run by Vitest with vitest.perf.config.ts. It needs the demo data first: npm run db:seed.
-// See docs/invariants/sync-concurrency.md.
 
 import { spawnSync } from 'node:child_process'
 import { join, resolve } from 'node:path'

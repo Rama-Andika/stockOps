@@ -5,8 +5,8 @@
 -- and 600 thousand receipt lines):
 --   pos_receive_item.purchase_item_id   "qty already received for this PO line"   4 s  -> 4 ms
 --   pos_receive (prefix_number,counter) "last document number of the month"      0.4 s -> 1 ms
--- The application works without them, only slower; docs/invariants/sync-concurrency.md explains
--- the numbers and the trade-off (every INSERT into these tables writes one more index entry).
+-- The application works without them, only slower. The price: every INSERT into these tables
+-- writes one more index entry.
 --
 -- HOW TO RUN. By hand, as the database administrator, once per StockOps database, NEVER by the
 -- application. Run stockops-indexes-check.sql first: it shows the server version, the table

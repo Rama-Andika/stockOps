@@ -5,7 +5,7 @@
 // the CHANGELOG entry and the push to release-it.
 //
 // This file only connects the real world (git, npm, the keyboard, release-it) to the flow in
-// release-flow.mjs, where every decision is made and tested. See docs/invariants/release-versioning.md.
+// release-flow.mjs, where every decision is made and tested.
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'

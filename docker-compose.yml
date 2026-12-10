@@ -4,7 +4,7 @@
 #   APP_UID=$(id -u) APP_GID=$(id -g) docker compose -p <project> --env-file ../../stockops.env up -d --force-recreate
 # Keep <project> the same for every release of one deployment (for example stockops-staging-5005),
 # so a new release replaces the running container instead of starting a second one.
-# Running, upgrading and rolling back are described in docs/invariants/docker-deploy.md.
+# Running, upgrading and rolling back are described in docs/deploy.md.
 
 services:
   app:
