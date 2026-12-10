@@ -7,7 +7,7 @@ import {
   type SessionStatus,
 } from '~/core/contracts/constants'
 import { formatDateTime, formatQty } from '~/core/format'
-import { rejectionReasonText } from '~/features/receiving/logic/session-view'
+import { rejectionReasonText, sessionStatusTone } from '~/features/receiving/logic/session-view'
 import { isOwnedBy, ownerName } from '~/features/receiving/logic/session-owner'
 
 /** Only the fields the row shows — so a test can build one without a whole Dexie session. */
@@ -27,22 +27,6 @@ export interface SessionRowInput {
   failureCode: string | null
   overReceive: boolean
   excessTotal: number
-}
-
-function toneFor(status: SessionStatus): 'neutral' | 'info' | 'success' | 'warn' | 'danger' {
-  switch (status) {
-    case SESSION_STATUS.SYNCED:
-      return 'success'
-    case SESSION_STATUS.FAILED:
-    case SESSION_STATUS.REJECTED:
-      return 'danger'
-    case SESSION_STATUS.SYNCING:
-      return 'info'
-    case SESSION_STATUS.PENDING:
-      return 'warn'
-    default:
-      return 'neutral'
-  }
 }
 
 /**
@@ -103,7 +87,9 @@ export function SessionStatusRow({
           <span className="min-w-0 truncate text-base leading-6 font-bold tabular-nums text-fg">
             {session.number ?? session.purchaseNumber ?? session.purchaseId}
           </span>
-          <Badge tone={toneFor(session.status)}>{SESSION_STATUS_LABEL[session.status]}</Badge>
+          <Badge tone={sessionStatusTone(session.status)}>
+            {SESSION_STATUS_LABEL[session.status]}
+          </Badge>
         </span>
         <span className="block truncate text-sm leading-5 text-fg-subtle">
           {session.vendorName ?? '-'} · {itemCount} item

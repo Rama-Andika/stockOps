@@ -6,6 +6,7 @@ import { useLive } from '~/data/use-live'
 import { AppBar } from '~/app/app-bar'
 import { DuplicateSessionSheet } from '~/features/receiving/session/duplicate-session-sheet'
 import { PO_ITEM_ROW_HEIGHT } from '~/features/purchase-orders/row-heights'
+import { toast } from '~/platform/toast'
 import { SegmentedProgress } from '~/ui/segmented-progress'
 import { Badge, Button, Card, EmptyState, Loading, Notice } from '~/ui/primitives'
 import { VirtualList } from '~/ui/virtual/virtual-list'
@@ -147,6 +148,8 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
         createdAt: existing.createdAt,
         lineCount,
       })
+    } catch {
+      toast('danger', 'Sesi gagal dibuat. Coba lagi.')
     } finally {
       setBusy(false)
     }
@@ -168,6 +171,8 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
     setBusy(true)
     try {
       await createAndOpen()
+    } catch {
+      toast('danger', 'Sesi gagal dibuat. Coba lagi.')
     } finally {
       setBusy(false)
     }

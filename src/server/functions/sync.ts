@@ -5,8 +5,9 @@ import { getDb } from '~/server/db/client'
 import { currentRequestId } from '~/server/logging/log-context'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
-import { UNAUTHORIZED_MESSAGE, assertAuthorizedDevice } from '~/server/services/auth-service'
+import { UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { overReceiveWorklist } from '~/server/services/over-receive-worklist'
+import { resolvePullScope } from '~/server/services/pull-service'
 import { syncPush } from '~/server/services/sync-service'
 
 /**
@@ -33,14 +34,15 @@ export const syncPushFn = createServerFn({ method: 'POST' })
 /**
  * The lines flagged as over-receive, which admin works through to approve or correct. Used
  * for verification and demos from here; the admin website has its own view of the same data.
- * Reads ERP data, so it demands a still-valid cached credential.
+ * Reads ERP data, so it demands a still-valid cached credential, and shows only the locations
+ * of the users whose credentials were sent.
  */
 export const overReceiveWorklistFn = createServerFn({ method: 'POST' })
   .validator((data: unknown) => overReceiveWorklistInputSchema.parse(data ?? {}))
   .handler(async ({ data }) => {
     try {
-      await assertAuthorizedDevice(data.credentials)
-      return await overReceiveWorklist(getDb(), data.limit)
+      const scope = await resolvePullScope(data.credentials)
+      return await overReceiveWorklist(scope, getDb(), data.limit)
     } catch (error) {
       // The "not authenticated" message is meant for the user; anything else is
       // internal (SQL, host) and stays in the server log only.

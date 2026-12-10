@@ -94,16 +94,6 @@ function sessionQtyTotal(result: SyncSessionResult): number {
   return result.lines.reduce((total, line) => total + line.sessionQty, 0)
 }
 
-/** Credentials of every user cached on this device; the server uses them to authenticate the device. */
-async function credentialPayload(repo: LocalRepository): Promise<CredentialFingerprint[]> {
-  const cached = await repo.listCredentials()
-  return cached.map((credential) => ({
-    userId: credential.userId,
-    loginId: credential.loginId,
-    fingerprint: credential.fingerprint,
-  }))
-}
-
 export const PULL_KIND_ORDER: PullKind[] = [
   'locations',
   'units',
@@ -231,7 +221,7 @@ export async function pullAllData(
 ): Promise<PullSummary> {
   const chunkSize = options.chunkSize ?? DEFAULT_PULL_CHUNK_SIZE
   const timeoutMs = options.timeoutMs ?? PULL_TIMEOUT_MS
-  const credentials = await credentialPayload(repo)
+  const credentials = await repo.listCredentialFingerprints()
 
   const collected = {} as Record<PullKind, PullRows>
   const counts: Record<string, number> = {}
@@ -324,7 +314,7 @@ export async function refreshPurchases(
 }> {
   const chunkSize = options.chunkSize ?? DEFAULT_PULL_CHUNK_SIZE
   const timeoutMs = options.timeoutMs ?? PULL_TIMEOUT_MS
-  const credentials = await credentialPayload(repo)
+  const credentials = await repo.listCredentialFingerprints()
   const before = await repo.listPurchases()
 
   const purchases = await fetchAllChunks(
@@ -411,7 +401,7 @@ export async function refreshAccess(
   transport: SyncTransport = serverTransport,
   options: { timeoutMs?: number } = {},
 ): Promise<{ changed: boolean }> {
-  const credentials = await credentialPayload(repo)
+  const credentials = await repo.listCredentialFingerprints()
   if (credentials.length === 0) return { changed: false }
   const result = await withTimeout(
     transport.checkCredentials({ credentials }),
@@ -502,13 +492,16 @@ export async function buildPayloads(
   pending: readonly LocalSession[],
   maxBytes: number = MAX_PUSH_BYTES,
 ): Promise<ReceiveSessionInput[]> {
-  // One read for every PO of the batch instead of one per session.
+  // One read for every PO of the batch and one for all their lines, instead of two per session.
+  // shortcut: this reads the lines of every pending session, also of those that will not fit in
+  // this request; read them in slices if an outbox ever grows too big for a PDT's memory.
   const purchases = await repo.getPurchasesById(pending.map((session) => session.purchaseId))
+  const lines = await repo.sessionItemsBySession(pending.map((session) => session.sessionId))
   const payloads: ReceiveSessionInput[] = []
   let bytes = 0
   for (const session of pending) {
     const purchase = purchases.get(session.purchaseId)
-    const items = await repo.sessionItems(session.sessionId)
+    const items = lines.get(session.sessionId) ?? []
     if (!purchase || items.length === 0) {
       await repo.markFailed(
         session.sessionId,
@@ -792,7 +785,7 @@ export async function syncOutbox(
   ).slice(0, MAX_PUSH_SESSIONS)
   if (pending.length === 0) return emptyOutcome()
 
-  const credentials = await credentialPayload(repo)
+  const credentials = await repo.listCredentialFingerprints()
   const payloads = await buildPayloads(repo, pending)
   if (payloads.length === 0) {
     await safeLog(repo, {

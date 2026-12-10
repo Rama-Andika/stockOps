@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AppBar } from '~/app/app-bar'
+import { useAppStore } from '~/app/store/app-store'
 import { Card, EmptyState, Loading } from '~/ui/primitives'
 import { formatQty } from '~/core/format'
 import { localRepo } from '~/data/local-repo'
@@ -9,17 +10,16 @@ import type { OverReceiveWorklistRow } from '~/core/contracts/schemas'
 export function OverReceiveWorklist() {
   const [rows, setRows] = useState<OverReceiveWorklistRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const userId = useAppStore((state) => state.user?.userId)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
-        const cached = await localRepo.listCredentials()
-        const credentials = cached.map((credential) => ({
-          userId: credential.userId,
-          loginId: credential.loginId,
-          fingerprint: credential.fingerprint,
-        }))
+        const cached = await localRepo.listCredentialFingerprints()
+        // Only the signed-in operator's own: the server shows the locations of whoever is sent,
+        // and a shared PDT also holds the colleagues' credentials.
+        const credentials = cached.filter((credential) => credential.userId === userId)
         const data = await serverAdminTransport.overReceiveWorklist({
           limit: 50,
           credentials,
@@ -32,7 +32,7 @@ export function OverReceiveWorklist() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [userId])
 
   if (error) {
     return (

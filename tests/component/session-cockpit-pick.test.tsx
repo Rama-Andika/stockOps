@@ -168,11 +168,11 @@ describe('kokpit — pintu masuk picker', () => {
   })
 
   /**
-   * Pasangan test di atas, untuk effect yang SATUNYA. `pickerOpen` ada di empat tempat — kondisi dan
-   * dep pada effect wedge DAN pada effect penarik fokus — dan test wedge hanya mengunci dua di
-   * antaranya. Tanpa test ini, kedua penjaga pada effect fokus bisa dicabut tanpa satu test pun
-   * gagal, padahal akibatnya terasa langsung di dermaga: field cari kehilangan fokus sesaat setelah
-   * picker dibuka, dan gejalanya terbaca seperti keyboard rusak.
+   * Pasangan test di atas, untuk effect yang SATUNYA di `useScannerFocus`: wedge dan penarik fokus
+   * berbagi satu syarat `active`, tetapi test wedge hanya mengunci effect wedge. Tanpa test ini,
+   * penjaga pada effect fokus bisa dicabut tanpa satu test pun gagal, padahal akibatnya terasa
+   * langsung di dermaga: field cari kehilangan fokus sesaat setelah picker dibuka, dan gejalanya
+   * terbaca seperti keyboard rusak.
    *
    * Effect itu memakai `requestAnimationFrame`, jadi setiap assertion harus menunggu satu frame —
    * pencurian fokusnya tidak terjadi pada commit render yang sama.
@@ -185,12 +185,12 @@ describe('kokpit — pintu masuk picker', () => {
     fireEvent.click(screen.getByLabelText('Pilih item dari daftar PO'))
     const search = screen.getByLabelText('Cari nama, kode, atau barcode')
     await nextFrame()
-    // Tanpa `pickerOpen` di KONDISI effect itu, frame ini yang menarik fokus ke field barcode.
+    // Tanpa penjaga `active` di effect itu, frame ini yang menarik fokus ke field barcode.
     expect(document.activeElement).toBe(search)
 
     fireEvent.keyDown(search, { key: 'Escape' })
     await nextFrame()
-    // Tanpa `pickerOpen` di DEP-nya, effect tidak dijalankan ulang saat picker tertutup, jadi fokus
+    // Tanpa `active` di DEP-nya, effect tidak dijalankan ulang saat picker tertutup, jadi fokus
     // tertinggal di tombol picker dan scan berikutnya mengaktifkan tombol itu, bukan mengisi field.
     expect(document.activeElement).toBe(barcode)
   })

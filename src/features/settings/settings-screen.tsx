@@ -127,9 +127,13 @@ export function SettingsScreen() {
   }
 
   const handleCleanup = async () => {
-    const removed = await localRepo.deleteSyncedSessions()
-    await refresh()
-    toast('info', `${removed} sesi tersinkron dibersihkan. Data master dipertahankan.`)
+    try {
+      const removed = await localRepo.deleteSyncedSessions()
+      await refresh()
+      toast('info', `${removed} sesi tersinkron dibersihkan. Data master dipertahankan.`)
+    } catch {
+      toast('danger', 'Sesi tersinkron gagal dibersihkan. Coba lagi.')
+    }
   }
 
   const handleCheckUpdate = async () => {

@@ -417,12 +417,44 @@ describe('sync-service: push, nomor dokumen, namespace ID', () => {
         ]),
         { now: NOW },
       )
-      const worklist = await overReceiveWorklist()
+      const worklist = await overReceiveWorklist(ALL_TEST_SCOPE)
       expect(worklist).toHaveLength(1)
       expect(worklist[0]?.excess).toBe(1)
       expect(worklist[0]?.orderedQty).toBe(10)
       expect(worklist[0]?.newTotal).toBe(11)
       expect(worklist[0]?.itemName).toBe('SISIR ANAK SAILIYA')
+    })
+
+    /** Two over-receipts of one PO line (10 ordered, at location L1): first 11, then 1 more. */
+    async function receiveOverTwice() {
+      const line = makeSessionPayload().items[0]!
+      const first = session({ items: [{ ...line, qty: 11 }] })
+      const second = session({
+        sessionId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        items: [{ ...line, qty: 1 }],
+      })
+      const older = await syncPush(pushInput([first]), { now: NOW })
+      const newer = await syncPush(pushInput([second]), { now: NOW })
+      return { older: older.results[0]!.number, newer: newer.results[0]!.number }
+    }
+
+    it('worklist menampilkan yang terbaru dulu, sehingga batas jumlah memotong yang lama', async () => {
+      const { older, newer } = await receiveOverTwice()
+
+      const all = await overReceiveWorklist(ALL_TEST_SCOPE)
+      expect(all.map((row) => row.number)).toEqual([newer, older])
+
+      const onlyOne = await overReceiveWorklist(ALL_TEST_SCOPE, getDb(), 1)
+      expect(onlyOne.map((row) => row.number)).toEqual([newer])
+    })
+
+    it('worklist hanya menampilkan lokasi yang diizinkan', async () => {
+      await receiveOverTwice()
+
+      const sameLocation = await overReceiveWorklist({ locationIds: [FIXTURE.location.L1] })
+      expect(sameLocation).toHaveLength(2)
+      expect(await overReceiveWorklist({ locationIds: [FIXTURE.location.L2] })).toEqual([])
+      expect(await overReceiveWorklist({ locationIds: [] })).toEqual([])
     })
 
     it('receivedQty pada pull ikut bertambah setelah sinkronisasi', async () => {

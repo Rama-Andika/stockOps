@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StockOpsDb } from '~/data/local-db'
 import { LocalRepository } from '~/data/local-repo'
+import { buildPayloads } from '~/features/sync/engine'
 
 let db: StockOpsDb
 let repo: LocalRepository
@@ -92,6 +93,41 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks()
   await db.delete()
+})
+
+describe('buildPayloads: no read per session', () => {
+  it('reads the lines of all sessions at once and keeps them with their own session', async () => {
+    const first = await newSession()
+    await repo.addOrIncrementLine(first, {
+      ...LINE,
+      purchaseItemId: 'PI1',
+      itemMasterId: 'I1',
+      qty: 1,
+    })
+    const second = await newSession()
+    await repo.addOrIncrementLine(second, {
+      ...LINE,
+      purchaseItemId: 'PI2',
+      itemMasterId: 'I2',
+      qty: 2,
+    })
+    const pending = await db.sessions.toArray()
+    const readOneSession = vi.spyOn(repo, 'sessionItems')
+    const readLineTable = vi.spyOn(db.sessionItems, 'where')
+
+    const payloads = await buildPayloads(repo, pending)
+
+    expect(readLineTable).toHaveBeenCalledTimes(1)
+    expect(readOneSession).not.toHaveBeenCalled()
+    const sent = new Map(
+      payloads.map((payload) => [
+        payload.sessionId,
+        payload.items.map((item) => item.purchaseItemId),
+      ]),
+    )
+    expect(sent.get(first)).toEqual(['PI1'])
+    expect(sent.get(second)).toEqual(['PI2'])
+  })
 })
 
 describe('LocalRepository: no read per line', () => {

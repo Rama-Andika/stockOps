@@ -1,110 +1,34 @@
-import { Link, useNavigate } from '@tanstack/react-router'
-import { AlertTriangle, Check, Clock } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useNavigate } from '@tanstack/react-router'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { localRepo, sessionTabKey } from '~/data/local-repo'
 import { useLive } from '~/data/use-live'
+import { useScannerFocus } from '~/features/receiving/hooks/use-scanner-focus'
 import { useSessionData } from '~/features/receiving/hooks/use-session-data'
 import { useAppStore } from '~/app/store/app-store'
 import { loadPreferences } from '~/platform/preferences'
 import { createCockpitActions } from '~/features/receiving/cockpit/cockpit-actions'
-import { setScanFocusHandler } from '~/platform/scan-focus'
 import { toast } from '~/platform/toast'
 import { AppBar } from '~/app/app-bar'
-import { ConfirmButton } from '~/ui/confirm-button'
+import { HoldDeleteAction } from '~/features/receiving/cockpit/hold-delete-action'
 import { LineEditSheet } from '~/features/receiving/cockpit/line-edit-sheet'
+import { SessionLineList } from '~/features/receiving/cockpit/session-line-list'
+import {
+  ReadOnlyActions,
+  ReadOnlyBanners,
+  VendorDocumentCard,
+} from '~/features/receiving/cockpit/session-read-only'
 import { SessionTabs, type SessionTab } from '~/features/receiving/cockpit/session-tabs'
 import { ItemPicker } from '~/features/receiving/cockpit/item-picker'
 import { ScanBar } from '~/features/receiving/cockpit/scan-bar'
 import { ScanHero, type ScanHeroState } from '~/features/receiving/cockpit/scan-hero'
-import { sessionLineRowHeight } from '~/features/receiving/row-heights'
-import { ScrollContainerProvider } from '~/ui/virtual/scroll-container'
 import { SessionContextStrip } from '~/features/receiving/cockpit/session-context-strip'
 import { SessionOwnerGate } from '~/features/receiving/session/session-owner-gate'
-import { Badge, Card, EmptyState, Loading } from '~/ui/primitives'
-import { VirtualList } from '~/ui/virtual/virtual-list'
-import {
-  LOCATION_FORBIDDEN_CODE,
-  SESSION_STATUS,
-  SESSION_STATUS_LABEL,
-  type SessionStatus,
-} from '~/core/contracts/constants'
+import { Badge, Loading } from '~/ui/primitives'
+import { SESSION_STATUS, SESSION_STATUS_LABEL } from '~/core/contracts/constants'
 import { formatQty } from '~/core/format'
 import { buildPickerItems } from '~/features/receiving/logic/item-picker'
 import { canEditSession, isOwnedBy, ownerName } from '~/features/receiving/logic/session-owner'
-
-function toneFor(status: SessionStatus): 'neutral' | 'info' | 'success' | 'warn' | 'danger' {
-  switch (status) {
-    case 'SYNCED':
-      return 'success'
-    case 'FAILED':
-      return 'danger'
-    case 'REJECTED':
-      return 'danger'
-    case 'SYNCING':
-      return 'info'
-    case 'PENDING':
-      return 'warn'
-    default:
-      return 'neutral'
-  }
-}
-
-const BANNER_STYLES = {
-  warn: 'border-warn bg-warn-wash/40',
-  danger: 'border-danger-line bg-danger-wash/40',
-  ok: 'border-ok bg-ok-wash/40',
-} as const
-
-/** Wash-tinted status banner used across read-only cockpit states so alerts stay calm and readable. */
-function StatusBanner({
-  tone,
-  icon = 'alert',
-  children,
-}: {
-  tone: keyof typeof BANNER_STYLES
-  icon?: 'alert' | 'clock' | 'check'
-  children: ReactNode
-}) {
-  const Icon = icon === 'check' ? Check : icon === 'clock' ? Clock : AlertTriangle
-  const iconColor =
-    tone === 'danger' ? 'text-danger-soft' : tone === 'ok' ? 'text-ok-bright' : 'text-warn-text'
-  return (
-    <div
-      role="status"
-      className={`flex items-start gap-2.5 rounded-xl border p-3 text-sm text-fg-soft ${BANNER_STYLES[tone]}`}
-    >
-      <Icon className={`mt-0.5 h-5 w-5 shrink-0 ${iconColor}`} aria-hidden="true" />
-      <div className="min-w-0 flex-1">{children}</div>
-    </div>
-  )
-}
-
-function HoldDeleteAction({
-  label,
-  confirmLabel,
-  onConfirm,
-  className = '',
-}: {
-  label: string
-  confirmLabel: string
-  onConfirm: () => void
-  className?: string
-}) {
-  return (
-    <div className={`flex flex-col gap-1.5 ${className}`.trim()}>
-      <ConfirmButton
-        tone="danger"
-        className="w-full"
-        label={label}
-        confirmLabel={confirmLabel}
-        onConfirm={onConfirm}
-      />
-      <p className="text-center text-xs text-fg-subtle">
-        Tombol merah perlu ditahan 1,5 detik supaya tidak tersenggol.
-      </p>
-    </div>
-  )
-}
+import { sessionStatusTone } from '~/features/receiving/logic/session-view'
 
 export function SessionCockpit({ sessionId }: { sessionId: string }) {
   const navigate = useNavigate()
@@ -135,9 +59,9 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
   } | null>(null)
   const [editingLineId, setEditingLineId] = useState<string | null>(null)
   /**
-   * Whether the PO item picker is open. It is BOTH the render switch and the guard on the two
-   * effects below — see P-9.7/P-9.8 and the comment in `features/receiving/cockpit/item-picker.tsx`: while this
-   * overlay is up, the barcode field must not take focus back and the scanner wedge must not
+   * Whether the PO item picker is open. It is BOTH the render switch and part of the condition for
+   * the scanner focus below — see the comment in `features/receiving/cockpit/item-picker.tsx`: while
+   * this overlay is up, the barcode field must not take focus back and the scanner wedge must not
    * redirect keystrokes into it, or the picker's search field cannot be typed into at all.
    */
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -198,26 +122,6 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
         : [],
     [pickerDetail, lines, unitMap],
   )
-  /**
-   * The session's lines, each carrying the one fact outside the line itself that decides how tall
-   * its row is: whether the PO line could be resolved, which is what renders the "Dipesan N" line.
-   *
-   * It is bundled into the array rather than read from a closure because the identity of the array
-   * handed to `VirtualList` is the ONLY thing that invalidates its measurements — see the contract
-   * on `rows` in ui/virtual/virtual-list.tsx. `purchaseItems` is loaded from `session.purchaseId`
-   * while `lines` is loaded from `sessionId`, so the map arrives a Dexie round AFTER the lines:
-   * without this, every row is measured while the map is still empty, and the "Dipesan" line that
-   * appears a moment later is clipped by the height those measurements fixed. A pull that calls
-   * `replacePurchases` can reopen the same gap at any time.
-   */
-  const lineRows = useMemo(
-    () =>
-      lines.map((line) => ({
-        line,
-        hasOrderedLine: purchaseItemMap.has(line.purchaseItemId),
-      })),
-    [lines, purchaseItemMap],
-  )
   // Anything other than 'items' falls back to 'scan', which also migrates a device that still has
   // 'docs' saved from before the review screen existed: the value stays in Dexie until the
   // session is deleted, so it must not be able to select a tab that is gone.
@@ -243,84 +147,14 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
   // asks again. It is the cheap half of the rule; the half that actually protects the document is
   // `canEdit`, which does not depend on it at all.
   const [ownerAcknowledged, setOwnerAcknowledged] = useState(false)
-  // Plain consts, deliberately computed HERE: the two effects below guard on "may this operator
-  // scan into this session", and they cannot read `editable`, which is declared after the early
+  // Plain consts, deliberately computed HERE: the scanner focus below needs "may this operator
+  // scan into this session", and it cannot read `editable`, which is declared after the early
   // return for a missing session. Editing needs RUNNING, ownership and access to the PO's location.
   const isOwner = Boolean(session && isOwnedBy(session, currentUserId))
   const canEdit = Boolean(session && canEditSession(session, currentUserId)) && hasLocationAccess
 
-  // Keep the scanner's keystrokes landing in the barcode field. While the qty editor is open
-  // focus belongs to it; when it closes the field gets focus back, otherwise the scanner's Enter
-  // would press the previously focused button and reopen the sheet.
-  // `tab` is in the deps because the barcode field only exists on the scan tab: coming back from
-  // the item tab remounts it, and without this the focus would stay on the tab button.
-  useEffect(() => {
-    // `pickerOpen` belongs in this condition for the same reason `editingLineId` does: while a
-    // dialog with its own text field is up, the focus is ITS business. Without it, this effect
-    // would pull the focus out of the picker's search field on every re-render.
-    if (!canEdit || editingLineId || pickerOpen) return
-    if (tab !== 'scan') return
-    const frame = window.requestAnimationFrame(() => scanRef.current?.focus())
-    return () => window.cancelAnimationFrame(frame)
-  }, [canEdit, tab, editingLineId, pickerOpen])
-
-  // Scanner wedge. The effect above only runs when one of its deps changes, so a tap on dead space
-  // (the context strip, the empty area of the scan result, the app bar title) drops focus to <body>
-  // and nothing brings it back: the scanner then types into nowhere and the scan is lost in silence.
-  // This catches printable keystrokes that landed outside any text field and redirects them — the
-  // triggering character included — into the barcode field. From the second character onwards the
-  // field has focus and receives them normally, and the scanner's closing Enter lands there too.
-  useEffect(() => {
-    // `pickerOpen` again, and here it is the one that actually breaks things when forgotten: this
-    // listener sits on `window`, so it fires for keystrokes typed into the picker's search field
-    // too — `event.target` is that `<input>`, which the guard below lets through, but the moment the
-    // operator taps the picker's heading the focus is on a non-field element and every character
-    // gets redirected into the barcode field BEHIND the overlay. Invisible, and it reads as a broken
-    // keyboard.
-    if (!canEdit || editingLineId || pickerOpen) return
-    if (tab !== 'scan') return
-    const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      // Printable characters only: Enter, Tab, Escape and the arrows must keep working.
-      if (event.key.length !== 1) return
-      // Space activates a focused button; swallowing it would break keyboard operation.
-      if (event.key === ' ') return
-      const target = event.target
-      // Every element that legitimately swallows typing. `<select>` and contenteditable do not
-      // exist in this screen today; they are listed so that adding one later cannot silently
-      // start redirecting its keystrokes into the barcode field.
-      if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
-      ) {
-        return
-      }
-      const field = scanRef.current
-      if (!field) return
-      event.preventDefault()
-      field.focus()
-      setScan((previous) => previous + event.key)
-    }
-    window.addEventListener('keydown', onWindowKeyDown)
-    return () => window.removeEventListener('keydown', onWindowKeyDown)
-  }, [canEdit, tab, editingLineId, pickerOpen])
-
-  // Lets the app bar put the focus back into the barcode field — see src/platform/scan-focus.ts.
-  // The "Nanti" button of the update banner lives in the app bar, which is a SIBLING of this
-  // route, so it has no other way to reach `scanRef`.
-  //
-  // The condition and the deps are deliberately IDENTICAL to the two effects above. A read-only
-  // cockpit must not claim the scanner, and while the qty sheet or the picker is open the focus is
-  // THEIRS: with no handler registered, `requestScanFocus()` is simply a no-op, which is the right
-  // answer — better a focus that stays put than one yanked out of the picker's search field.
-  useEffect(() => {
-    if (!canEdit || editingLineId || pickerOpen) return
-    if (tab !== 'scan') return
-    setScanFocusHandler(() => scanRef.current?.focus())
-    return () => setScanFocusHandler(null)
-  }, [canEdit, tab, editingLineId, pickerOpen])
+  // The barcode field exists only on the scan tab, and an open qty sheet or picker owns the focus.
+  useScannerFocus(scanRef, canEdit && tab === 'scan' && !editingLineId && !pickerOpen, setScan)
 
   const dismissHero = useCallback(() => setHeroState({ kind: 'IDLE' }), [])
 
@@ -332,7 +166,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
 
   // Step 1 of the rule: acknowledge whose session this is. Shown for every status — a colleague's
   // finished document is no more mine than their running one — and shown INSTEAD of the cockpit,
-  // so the scanner wedge above never runs for a non-owner.
+  // so the scanner wedge never runs for a non-owner.
   if (!isOwner && !ownerAcknowledged) {
     return (
       <SessionOwnerGate
@@ -389,7 +223,12 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
   }
 
   const handleCancel = async () => {
-    await localRepo.deleteSession(session.sessionId)
+    try {
+      await localRepo.deleteSession(session.sessionId)
+    } catch {
+      toast('danger', 'Sesi gagal dihapus. Coba lagi.')
+      return
+    }
     void navigate({ to: '/sessions' })
   }
 
@@ -402,7 +241,9 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
           backTo="/sessions"
           backLabel="Kembali ke daftar sesi"
           actions={
-            <Badge tone={toneFor(session.status)}>{SESSION_STATUS_LABEL[session.status]}</Badge>
+            <Badge tone={sessionStatusTone(session.status)}>
+              {SESSION_STATUS_LABEL[session.status]}
+            </Badge>
           }
         />
         {/* No over-receive line here any more: session.overReceive is written only by markSynced,
@@ -428,88 +269,14 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
         aria-labelledby={editable ? `session-tab-${tab}` : undefined}
       >
         <div className="flex flex-col gap-3">
-          {/* The sentence deliberately says nothing about SENDING. Sending is a device-level action
-              by design — pressing Kirim pushes the whole outbox, a colleague's finalized documents
-              included — so "only the owner can send" would be false, and on a PENDING document it
-              would sit directly above the notice below that says the opposite. */}
-          {isOwner ? null : (
-            <StatusBanner tone="warn">
-              <p>
-                Dokumen milik <span className="font-bold text-fg">{ownerName(session)}</span> —
-                hanya bisa dilihat.
-                {session.status === SESSION_STATUS.RUNNING
-                  ? ' Scan dan penyelesaian dokumen ini hanya bisa dilakukan oleh pemiliknya.'
-                  : ' Dokumen ini sudah difinalisasi, jadi tidak bisa diubah oleh siapa pun.'}
-              </p>
-            </StatusBanner>
+          {editable ? null : (
+            <ReadOnlyBanners
+              session={session}
+              isOwner={isOwner}
+              hasLocationAccess={hasLocationAccess}
+              hasLineBadges={overLineIds.size > 0}
+            />
           )}
-
-          {/* Status & failure reason sit at the top of a read-only cockpit so the operator sees why
-              a document is locked or failed without scrolling past the item list first. */}
-          {!editable &&
-          session.status === SESSION_STATUS.RUNNING &&
-          isOwner &&
-          !hasLocationAccess ? (
-            <StatusBanner tone="warn">
-              <p>
-                Kamu tidak lagi punya akses ke lokasi PO ini, jadi sesi ini hanya bisa dilihat.
-                Hubungi admin bila akses perlu dikembalikan, atau buang sesi ini dari perangkat.
-              </p>
-            </StatusBanner>
-          ) : null}
-
-          {!editable &&
-          (session.status === SESSION_STATUS.PENDING ||
-            session.status === SESSION_STATUS.FAILED) ? (
-            session.status === SESSION_STATUS.FAILED && session.lastError ? (
-              <StatusBanner tone="danger">
-                <p className="font-bold text-danger-soft">{session.lastError}</p>
-                <p className="mt-1 text-fg-muted">
-                  Dokumen ini belum terkirim. Pengiriman berlaku untuk semua dokumen sekaligus.
-                </p>
-              </StatusBanner>
-            ) : (
-              <StatusBanner tone="warn" icon="clock">
-                <p>Dokumen ini belum terkirim. Pengiriman berlaku untuk semua dokumen sekaligus.</p>
-              </StatusBanner>
-            )
-          ) : null}
-
-          {!editable && session.status === SESSION_STATUS.REJECTED ? (
-            <StatusBanner tone="danger">
-              <p>
-                <span className="font-bold text-danger-soft">Sesi ditolak server: </span>
-                {session.lastError ?? 'PO tidak dapat diterima.'}
-              </p>
-            </StatusBanner>
-          ) : null}
-
-          {!editable && session.status === SESSION_STATUS.SYNCED ? (
-            <StatusBanner tone="ok" icon="check">
-              <p>
-                Tersinkron sebagai <span className="font-bold text-fg">{session.number}</span>.
-                Dokumen bersifat baca-saja di perangkat.
-              </p>
-            </StatusBanner>
-          ) : null}
-
-          {/* The server flagged this document, but its per-item figures are not on this device
-              (synced before `serverExcess` existed, or a replay whose memo could not be parsed),
-              so no line can carry a badge. Without this the operator would see nothing at all
-              here while the receiving list says the document is over — one document, two
-              answers. `overLineIds` is read rather than the excess map only because this screen
-              already holds it.
-
-              This screen and the receiving list are the ONLY two places that need it. The review
-              screen cannot: it returns early for any status other than RUNNING (so that a
-              finalized session cannot walk back in and send again), and `overReceive` is written
-              by `markSynced` together with status SYNCED — so a document that needs this message
-              can never reach that screen's body. */}
-          {!editable && session.overReceive && overLineIds.size === 0 ? (
-            <StatusBanner tone="warn">
-              <p>Kelebihan terima {formatQty(session.excessTotal)} — menunggu persetujuan admin.</p>
-            </StatusBanner>
-          ) : null}
 
           {editable && tab === 'scan' ? (
             <ScanHero
@@ -523,97 +290,16 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
           ) : null}
 
           {!editable || tab === 'items' ? (
-            /* The provider wraps only this card, not the whole scroller: the scroller's children run
-             for a couple of hundred lines of JSX, and a wrapper around all of them would be an edit
-             on two far-apart places for no gain. A provider only has to be an ANCESTOR of the
-             list. */
-            <ScrollContainerProvider value={scrollRef}>
-              <Card title={`Item dalam sesi (${lines.length})`}>
-                {editable ? (
-                  <p className="mb-1 text-sm text-fg-subtle">
-                    Ketuk item untuk mengubah qty atau menghapus.
-                  </p>
-                ) : null}
-                {/* The empty state moved out of the list: it used to be a <p> directly inside <ul>,
-                  which is invalid markup, and VirtualList owns the <ul> now. */}
-                {lines.length === 0 ? (
-                  <EmptyState>Belum ada item. Scan barcode untuk menambah.</EmptyState>
-                ) : (
-                  /* Windowed: the server accepts up to 5000 lines in one session
-                   (MAX_SESSION_LINES), and a scan session that long is exactly the one running on
-                   the weakest device at the end of a shift.
-
-                   Height is computed from the row's own data, never measured — the code line grows
-                   to two lines when the conversion factor was not found, and the "Dipesan" line
-                   exists only when the PO line could be resolved. Both of those inputs live in
-                   `lineRows` rather than in a closure, because that array's identity is what
-                   invalidates the measurements. See features/receiving/row-heights.ts. */
-                  <VirtualList
-                    as="ul"
-                    rows={lineRows}
-                    label="Item dalam sesi"
-                    getKey={(row) => row.line.lineId}
-                    rowHeight={(row) =>
-                      sessionLineRowHeight({
-                        convFound: row.line.convFound,
-                        hasOrderedLine: row.hasOrderedLine,
-                      })
-                    }
-                    rowClassName="border-b border-line-soft"
-                    renderRow={({ line }) => {
-                      const purchaseItem = purchaseItemMap.get(line.purchaseItemId)
-                      const item = items[line.itemMasterId]
-                      const isOver = overLineIds.has(line.lineId)
-                      return (
-                        <button
-                          type="button"
-                          className="touch-target h-full w-full overflow-hidden py-3 text-left"
-                          disabled={!editable}
-                          onClick={() => setEditingLineId(line.lineId)}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="line-clamp-2 font-semibold leading-6 text-fg">
-                                {item?.name ?? line.itemMasterId}
-                              </p>
-                              {/* The clamp follows the height branch exactly: a second line is only
-                                BUDGETED when the conversion note is appended, so allowing one
-                                anywhere else would let it be cut in half by `overflow-hidden`.
-                                `truncate` is also the better failure here — an ellipsis says the
-                                text continues, half a second line just looks broken. */}
-                              <p
-                                className={`${line.convFound ? 'truncate' : 'line-clamp-2'} text-sm leading-5 text-fg-subtle`}
-                              >
-                                {item?.code ?? '-'} • {formatQty(line.qty)}{' '}
-                                {unitMap.get(line.uomPurchaseId) ?? line.uomPurchaseId}
-                                {line.convFound ? '' : ' • konversi tidak ditemukan (faktor 1)'}
-                              </p>
-                              <p className="truncate text-sm leading-5 tabular-nums text-fg-subtle">
-                                = {formatQty(line.qty * line.convQty)}{' '}
-                                {unitMap.get(line.uomId) ?? line.uomId}
-                              </p>
-                              {purchaseItem ? (
-                                <p className="truncate text-sm leading-5 tabular-nums text-fg-muted">
-                                  Dipesan {formatQty(purchaseItem.qty)}{' '}
-                                  {unitMap.get(purchaseItem.uomId) ?? ''}
-                                </p>
-                              ) : null}
-                            </div>
-                            {/* Stacked, not side by side: a line can be both over-received and partly
-                              manual, and at 360px two badges in a row push the item name into a
-                              third line of wrapping. */}
-                            <div className="flex shrink-0 flex-col items-end gap-1">
-                              {isOver ? <Badge tone="danger">Over-receive</Badge> : null}
-                              {line.pickedManually ? <Badge tone="neutral">Manual</Badge> : null}
-                            </div>
-                          </div>
-                        </button>
-                      )
-                    }}
-                  />
-                )}
-              </Card>
-            </ScrollContainerProvider>
+            <SessionLineList
+              lines={lines}
+              items={items}
+              purchaseItemMap={purchaseItemMap}
+              unitMap={unitMap}
+              overLineIds={overLineIds}
+              editable={editable}
+              scrollRef={scrollRef}
+              onSelect={setEditingLineId}
+            />
           ) : null}
 
           {/* Hold-to-cancel sits on the item tab, not in the review screen's footer: nothing
@@ -626,92 +312,21 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
             />
           ) : null}
 
-          {/* Read-only summary: on a RUNNING session these numbers are edited on the review screen.
-            The condition is the STATUS, not `editable`: a colleague's RUNNING session has not
-            filled them in yet, so showing empty labels would read as missing paperwork. */}
+          {/* On a RUNNING session these numbers are edited on the review screen. The condition is
+            the STATUS, not `editable`: a colleague's RUNNING session has not filled them in yet,
+            so showing empty labels would read as missing paperwork. */}
           {session.status !== SESSION_STATUS.RUNNING ? (
-            <Card title="Dokumen Vendor">
-              <dl className="divide-y divide-line-soft text-sm">
-                <div className="flex items-center justify-between gap-3 py-2 first:pt-0">
-                  <dt className="text-fg-subtle">Nomor Invoice</dt>
-                  <dd className="font-semibold text-fg tabular-nums">
-                    {session.invoiceNumber || '-'}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-3 py-2">
-                  <dt className="text-fg-subtle">Surat Jalan / DO</dt>
-                  <dd className="font-semibold text-fg tabular-nums">{session.doNumber || '-'}</dd>
-                </div>
-                {session.receiveDate ? (
-                  <div className="flex items-center justify-between gap-3 py-2">
-                    <dt className="text-fg-subtle">Tanggal Terima</dt>
-                    <dd className="font-medium text-fg tabular-nums">{session.receiveDate}</dd>
-                  </div>
-                ) : null}
-                <div className="flex items-center justify-between gap-3 py-2 last:pb-0">
-                  <dt className="shrink-0 text-fg-subtle">ID Sesi</dt>
-                  <dd className="min-w-0 truncate font-mono text-xs text-fg-muted">
-                    {session.sessionId}
-                  </dd>
-                </div>
-              </dl>
-            </Card>
+            <VendorDocumentCard session={session} />
           ) : null}
 
-          {!editable ? (
-            <div className="flex flex-col gap-3">
-              {session.status === SESSION_STATUS.RUNNING && isOwner && !hasLocationAccess ? (
-                <HoldDeleteAction
-                  label="Buang sesi dari perangkat"
-                  confirmLabel="Tahan terus… sesi akan dibuang"
-                  onConfirm={() => void handleCancel()}
-                />
-              ) : null}
-              {session.status === SESSION_STATUS.PENDING ||
-              session.status === SESSION_STATUS.FAILED ? (
-                <>
-                  {/* No per-document send button here. The one that used to sit on this spot called
-                    sync(), which pushes the WHOLE outbox — so a button next to one document was
-                    sending all of them. Sending is a device-level action, and it lives on the
-                    screen that shows every document's state. */}
-                  <Link
-                    to="/sessions"
-                    className="touch-target flex w-full items-center justify-center rounded-lg bg-control font-semibold text-fg transition hover:bg-control-off"
-                  >
-                    Buka daftar Penerimaan
-                  </Link>
-                  {session.status === SESSION_STATUS.FAILED &&
-                  session.failureCode === LOCATION_FORBIDDEN_CODE &&
-                  isOwner ? (
-                    <HoldDeleteAction
-                      className="border-t border-line-soft "
-                      label="Buang sesi dari perangkat"
-                      confirmLabel="Tahan terus… sesi akan dibuang"
-                      onConfirm={() => void handleCancel()}
-                    />
-                  ) : null}
-                </>
-              ) : null}
-              {session.status === SESSION_STATUS.REJECTED ? (
-                /* Gated on OWNERSHIP, not on `editable`. `editable` is false for every rejected
-                 session — that is what this whole block hangs off — so without this check the
-                 delete button also rendered on a colleague's document: a second write path
-                 around the ownership rule, and the only one that destroys data, since
-                 `deleteSession` removes the session together with every scanned line. */
-                isOwner ? (
-                  <HoldDeleteAction
-                    label="Hapus sesi dari perangkat"
-                    confirmLabel="Tahan terus… sesi akan dihapus"
-                    onConfirm={() => void handleCancel()}
-                  />
-                ) : (
-                  <p className="text-sm text-fg-subtle">
-                    Hanya {ownerName(session)} yang bisa menghapus dokumen ini dari perangkat.
-                  </p>
-                )
-              ) : null}
-            </div>
-          ) : null}
+          {editable ? null : (
+            <ReadOnlyActions
+              session={session}
+              isOwner={isOwner}
+              hasLocationAccess={hasLocationAccess}
+              onDiscard={() => void handleCancel()}
+            />
+          )}
         </div>
       </div>
 
@@ -780,8 +395,25 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
               ? `Dipesan ${formatQty(editingPurchaseItem.qty)} ${unitMap.get(editingPurchaseItem.uomId) ?? ''}`
               : 'Item tidak ditemukan pada PO'
           }
-          onQtyChange={(nextQty) => void localRepo.setLineQty(editingLine.lineId, nextQty)}
-          onRemove={() => void localRepo.removeLine(editingLine.lineId)}
+          onQtyChange={(nextQty) => {
+            localRepo.setLineQty(editingLine.lineId, nextQty).catch(() => {
+              toast('danger', 'Qty gagal disimpan. Coba lagi.')
+            })
+          }}
+          onRemove={() => {
+            const { lineId } = editingLine
+            localRepo.removeLine(lineId).then(
+              () => {
+                // The result card of the scan tab still names this line as counted.
+                if (lastScanRef.current?.lineId !== lineId) return
+                lastScanRef.current = null
+                dismissHero()
+              },
+              () => {
+                toast('danger', 'Item gagal dihapus. Coba lagi.')
+              },
+            )
+          }}
           onClose={() => setEditingLineId(null)}
         />
       ) : null}

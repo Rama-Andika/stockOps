@@ -405,8 +405,9 @@ const SCOPED_KINDS: readonly PullKind[] = ['purchases', 'purchaseItems']
  * work in. A pull is made per device, not per user, because one PDT is shared between operators
  * and each of them must find their own POs offline; the device then narrows the list per signed-in
  * user. Throws the "not authenticated" error when no cached credential is valid any more.
+ * The over-receive list uses the same rule.
  */
-async function resolvePullScope(
+export async function resolvePullScope(
   credentials: PullInput['credentials'],
   db: Database = getDb(),
 ): Promise<PullScope> {

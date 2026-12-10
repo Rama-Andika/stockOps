@@ -1,14 +1,20 @@
-import { eq, like } from 'drizzle-orm'
+import { and, desc, eq, inArray, like } from 'drizzle-orm'
 import { getDb, type Database } from '~/server/db/client'
 import { str } from '~/server/db/rows'
 import { posItemMaster, posPurchase, posReceive, posReceiveItem, vendor } from '~/server/db/schema'
+import type { PullScope } from '~/server/services/pull-service'
 import { parseOverReceiveMemo } from '~/core/receiving/memo'
 
 /**
  * The over-receive lines admin has to decide on, read back out of the memo markers. Used here
  * for verification and demos.
+ *
+ * Limited to the locations of `scope`, like the PO download: no location means no rows, never all
+ * of them. Newest first, because the list is cut at `limit` and without an order a new entry may
+ * never appear.
  */
-export async function overReceiveWorklist(db: Database = getDb(), limit = 50) {
+export async function overReceiveWorklist(scope: PullScope, db: Database = getDb(), limit = 50) {
+  if (scope.locationIds.length === 0) return []
   const rows = await db
     .select({
       receiveId: posReceive.receiveId,
@@ -26,7 +32,17 @@ export async function overReceiveWorklist(db: Database = getDb(), limit = 50) {
     .leftJoin(posPurchase, eq(posPurchase.purchaseId, posReceive.purchaseId))
     .leftJoin(vendor, eq(vendor.vendorId, posReceive.vendorId))
     .leftJoin(posItemMaster, eq(posItemMaster.itemMasterId, posReceiveItem.itemMasterId))
-    .where(like(posReceiveItem.memo, 'PDT|OVER%'))
+    .where(
+      and(
+        like(posReceiveItem.memo, 'PDT|OVER%'),
+        inArray(
+          posReceive.locationId,
+          scope.locationIds.map((id) => BigInt(id)),
+        ),
+      ),
+    )
+    // IDs made by this app grow with time, and only this app writes the PDT|OVER memo.
+    .orderBy(desc(posReceiveItem.receiveItemId))
     .limit(limit)
 
   return rows.map((row) => {

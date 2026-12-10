@@ -11,6 +11,25 @@ import { formatQty } from '~/core/format'
  * while a pure function needs only `tests/unit/`.
  */
 
+/** Badge colour of a session status: the same on every screen that shows one. */
+export function sessionStatusTone(
+  status: SessionStatus,
+): 'neutral' | 'info' | 'success' | 'warn' | 'danger' {
+  switch (status) {
+    case SESSION_STATUS.SYNCED:
+      return 'success'
+    case SESSION_STATUS.FAILED:
+    case SESSION_STATUS.REJECTED:
+      return 'danger'
+    case SESSION_STATUS.SYNCING:
+      return 'info'
+    case SESSION_STATUS.PENDING:
+      return 'warn'
+    default:
+      return 'neutral'
+  }
+}
+
 /** What one scanned line contributes. */
 export interface SessionLineInput {
   lineId: string

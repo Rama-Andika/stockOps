@@ -33,6 +33,9 @@ let sessionItemRows: Array<{ sessionId: string; purchaseId: string }> = []
 
 const navigate = vi.fn()
 const createSession = vi.fn(async (_input: unknown) => ({ sessionId: 'S-BARU' }))
+const toast = vi.fn()
+
+vi.mock('~/platform/toast', () => ({ toast }))
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
@@ -132,6 +135,37 @@ beforeEach(() => {
   sessionItemRows = []
   navigate.mockClear()
   createSession.mockClear()
+  toast.mockClear()
+})
+
+describe('detail PO: sesi gagal dibuat', () => {
+  // Penyimpanan perangkat bisa gagal (penuh, terkunci tab lain). Tanpa pesan, tombolnya hanya hidup
+  // lagi dan operator menekan berkali-kali tanpa tahu sebabnya.
+  it('"Mulai Penerimaan": operator diberi tahu dan bisa mencoba lagi', async () => {
+    createSession.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    render(<PoDetail purchaseId="P1" />)
+    await tekanMulai()
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith('danger', 'Sesi gagal dibuat. Coba lagi.'),
+    )
+    expect(navigate).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Mulai Penerimaan' })).toBeEnabled()
+  })
+
+  it('"Buat dokumen baru": operator diberi tahu juga', async () => {
+    runningRows = [sesi()]
+    createSession.mockRejectedValueOnce(new Error('QuotaExceededError'))
+    render(<PoDetail purchaseId="P1" />)
+    await tekanMulai()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Buat dokumen baru' }))
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith('danger', 'Sesi gagal dibuat. Coba lagi.'),
+    )
+    expect(navigate).not.toHaveBeenCalled()
+  })
 })
 
 describe('detail PO: tanpa duplikat, jalan seperti biasa', () => {

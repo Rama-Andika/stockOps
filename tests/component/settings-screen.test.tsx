@@ -5,6 +5,7 @@ import { createAppStore } from '~/app/store/app-store'
 import { AppStoreProvider } from '~/app/store/app-store-provider'
 import type { AppState } from '~/app/store/types'
 import { SettingsScreen } from '~/features/settings/settings-screen'
+import { localRepo } from '~/data/local-repo'
 import { getToasts } from '~/platform/toast'
 import { ThemeToggle } from '~/app/theme-toggle'
 import { applyThemePreference } from '~/platform/theme'
@@ -147,6 +148,21 @@ describe('SettingsScreen UI & UX', () => {
 
     fireEvent.click(soundSwitch)
     expect(soundSwitch).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('memberi tahu operator bila pembersihan sesi tersinkron gagal', async () => {
+    vi.spyOn(localRepo, 'deleteSyncedSessions').mockRejectedValue(new Error('QuotaExceededError'))
+    renderSettings()
+
+    // The hold button, activated the way a screen reader does it: two presses.
+    fireEvent.click(screen.getByRole('button', { name: 'Bersihkan Sesi Tersinkron' }))
+    fireEvent.click(screen.getByRole('button', { name: /Tekan lagi untuk mengonfirmasi/ }))
+
+    await waitFor(() => {
+      expect(getToasts().map((item) => item.text)).toContain(
+        'Sesi tersinkron gagal dibersihkan. Coba lagi.',
+      )
+    })
   })
 
   it('menampilkan rincian master database lokal di bagian diagnostik', () => {

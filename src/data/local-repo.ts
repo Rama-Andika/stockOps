@@ -35,9 +35,18 @@ import {
   type SessionStatus,
 } from '~/core/contracts/constants'
 import type { DiagEntryInput } from '~/core/contracts/diag-events'
+import type { CredentialFingerprint } from '~/core/contracts/schemas'
 import { dec2 } from '~/core/money/num'
 import { progressOf } from '~/core/receiving/over-receive'
 import type { ProgressStatus } from '~/core/contracts/constants'
+
+/**
+ * A session that can still add to what is received: not yet inside the server's `receivedQty`
+ * (SYNCED) and not thrown out for good (REJECTED).
+ */
+function isOpenSession(session: LocalSession): boolean {
+  return session.status !== SESSION_STATUS.SYNCED && session.status !== SESSION_STATUS.REJECTED
+}
 
 export interface PurchaseRowInput {
   purchaseId: string
@@ -323,17 +332,6 @@ export class LocalRepository {
   }
 
   /**
-   * Clears the PO tables alone, for a PO-list refresh. The item master is left in place: it is
-   * the expensive half of a download and it changes far less often than PO progress does.
-   */
-  async clearPurchases(): Promise<void> {
-    await this.db.transaction('rw', [this.db.purchases, this.db.purchaseItems], async () => {
-      await this.db.purchases.clear()
-      await this.db.purchaseItems.clear()
-    })
-  }
-
-  /**
    * Swaps ALL master and PO tables for a fully downloaded snapshot, in one transaction.
    * Called only once every chunk has arrived, so a connection dropping mid-download leaves the
    * old data intact instead of a device that can no longer resolve a barcode. Receiving
@@ -467,10 +465,7 @@ export class LocalRepository {
     // already inside `receivedQty` and REJECTED ones never count, yet they pile up as history until
     // the operator clears them: reading every line of every session made this screen slower every
     // week. One indexed read per open session (a handful) replaces one pass over the whole table.
-    const openSessions = sessions.filter(
-      (session) =>
-        session.status !== SESSION_STATUS.SYNCED && session.status !== SESSION_STATUS.REJECTED,
-    )
+    const openSessions = sessions.filter(isOpenSession)
     const localPending = new Map<string, number>()
     if (purchaseItems.length > 0) {
       const lineGroups = await Promise.all(
@@ -601,11 +596,6 @@ export class LocalRepository {
       .toArray()
   }
 
-  async getUnitName(uomId: string): Promise<string> {
-    const unit = await this.db.units.get(uomId)
-    return unit?.unit ?? ''
-  }
-
   async getItemMaster(itemMasterId: string): Promise<LocalItem | undefined> {
     return this.db.items.get(itemMasterId)
   }
@@ -724,6 +714,26 @@ export class LocalRepository {
   }
 
   /**
+   * The lines of many sessions in one read, by session id; within a session they come in the same
+   * order as from sessionItems. A session without lines has no entry.
+   */
+  async sessionItemsBySession(
+    sessionIds: readonly string[],
+  ): Promise<Map<string, LocalSessionItem[]>> {
+    const lines = await this.db.sessionItems
+      .where('sessionId')
+      .anyOf([...sessionIds])
+      .toArray()
+    const bySession = new Map<string, LocalSessionItem[]>()
+    for (const line of lines) {
+      const group = bySession.get(line.sessionId)
+      if (group) group.push(line)
+      else bySession.set(line.sessionId, [line])
+    }
+    return bySession
+  }
+
+  /**
    * The session's line for one PO item, or `undefined` when it has none yet. At most one can exist:
    * `[sessionId+purchaseItemId]` is what `addOrIncrementLine` merges on.
    *
@@ -754,7 +764,7 @@ export class LocalRepository {
         // The manual flag only ever goes UP here. A line that once received qty without a barcode
         // keeps saying so even when later scans add to it, because that is what the flag claims:
         // "part of this qty was never scanned". The only place it comes back down is undo of the
-        // addition that raised it (`handleUndo` in features/receiving/cockpit/session-cockpit.tsx),
+        // addition that raised it (`handleUndo` in features/receiving/cockpit/cockpit-actions.ts),
         // through `setLinePickedManually` below.
         const updated: LocalSessionItem = {
           ...existing,
@@ -1169,10 +1179,7 @@ export class LocalRepository {
   ): Promise<PurchaseProgress> {
     const items = preloadedItems ?? (await this.getPurchaseItems(purchaseId))
     const sessions = await this.db.sessions.where('purchaseId').equals(purchaseId).toArray()
-    const pendingSessions = sessions.filter(
-      (session) =>
-        session.status !== SESSION_STATUS.SYNCED && session.status !== SESSION_STATUS.REJECTED,
-    )
+    const pendingSessions = sessions.filter(isOpenSession)
     const sessionIds = pendingSessions.map((session) => session.sessionId)
 
     // `equals` per session, not `anyOf`: measured about twice as fast for the one or two sessions a
@@ -1418,17 +1425,18 @@ export class LocalRepository {
     return this.db.credentials.toArray()
   }
 
+  /**
+   * What the server authenticates a device by, for every user cached on it. Only these three
+   * fields are ever sent: the rest of a credential (the password hash) stays on the device.
+   */
+  async listCredentialFingerprints(): Promise<CredentialFingerprint[]> {
+    const cached = await this.listCredentials()
+    return cached.map(({ userId, loginId, fingerprint }) => ({ userId, loginId, fingerprint }))
+  }
+
   async getCredential(deviceId: string, loginId: string): Promise<LocalCredential | undefined> {
     const all = await this.db.credentials.where('deviceId').equals(deviceId).toArray()
     return all.find((credential) => credential.loginId === loginId)
-  }
-
-  async getActiveCredentialForDevice(deviceId: string): Promise<LocalCredential | undefined> {
-    return this.db.credentials.where('deviceId').equals(deviceId).first()
-  }
-
-  async removeCredential(key: string): Promise<void> {
-    await this.db.credentials.delete(key)
   }
 
   /**

@@ -408,17 +408,49 @@ async function readPurchaseLines(db: Database, purchaseId: bigint, purchaseItemI
 type PurchaseLine = Awaited<ReturnType<typeof readPurchaseLines>>[number]
 
 /**
+ * Qty already received for these PO lines, summed over every document and device. Read from the
+ * database and never trusted from the payload: several PDTs may be receiving one PO, so this is
+ * the only place where the real total exists. It decides whether a session is an over-receive,
+ * which is flagged, not refused.
+ *
+ * Call it only while the document lock is held (see writeReceiveDocument). Read any earlier, two
+ * pushes for the same PO line at the same moment both get the total from before either of them,
+ * and neither is flagged; tests/server/sync-concurrency.test.ts locks this.
+ */
+async function readAlreadyReceived(db: Database, purchaseItemIds: bigint[], itemIds: bigint[]) {
+  // The item is filtered too, although the PO lines alone select the same rows: pos_receive_item
+  // has an index on item_master_id and none on purchase_item_id, and with it the query reads a
+  // few rows instead of the whole table (measured: 12 ms instead of 4 s on 600 thousand lines).
+  // This assumes that a receipt line carries the item of its PO line. planSession guarantees it
+  // for every document this app writes; for documents of the admin system the owner checks it once
+  // on the real data (see docs/invariants/sync-concurrency.md).
+  return db
+    .select({
+      purchaseItemId: posReceiveItem.purchaseItemId,
+      receivedQty: sql<string>`COALESCE(SUM(${posReceiveItem.qty}), 0)`,
+    })
+    .from(posReceiveItem)
+    .where(
+      and(
+        inArray(posReceiveItem.purchaseItemId, purchaseItemIds),
+        inArray(posReceiveItem.itemMasterId, itemIds),
+      ),
+    )
+    .groupBy(posReceiveItem.purchaseItemId)
+}
+
+/**
  * Everything a valid session needs before anything is written: the PO, its lines, the figures
- * the document will carry and the number prefix. Nothing in it touches the database again,
- * except the lookups inside writeReceiveDocument that need the lock (the document counter).
+ * the document will carry and the number prefix. What depends on OTHER documents (the counter and
+ * the qty already received) is not in here: writeReceiveDocument reads that under its lock.
  */
 interface SessionPlan {
   purchase: PurchaseHeader
   vendorId: bigint
   byPurchaseItem: Map<string, PurchaseLine>
   stockUomByItem: Map<string, bigint | null>
+  purchaseItemIds: bigint[]
   itemIds: bigint[]
-  evaluation: ReturnType<typeof evaluateSession>
   lineFinancials: ReturnType<typeof computeLineFinance>[]
   headerFinance: ReturnType<typeof computeHeaderFinance>
   sanitized: ReturnType<typeof sanitizeReceiveDate>
@@ -526,53 +558,16 @@ async function planSession(
     .where(inArray(posItemMaster.itemMasterId, itemIds))
   const stockUomByItem = new Map(itemRows.map((row) => [String(row.itemMasterId), row.uomStockId]))
 
-  // 5) Qty already received for these PO lines, summed over every document and device. Read
-  //    here rather than trusted from the payload: several PDTs may be receiving one PO at the
-  //    same time, so this is the only point where the real total exists. It decides whether
-  //    the session is an over-receive — which is flagged, not refused.
-  const alreadyRows = await ctx.db
-    .select({
-      purchaseItemId: posReceiveItem.purchaseItemId,
-      receivedQty: sql<string>`COALESCE(SUM(${posReceiveItem.qty}), 0)`,
-    })
-    .from(posReceiveItem)
-    // The item is filtered too, although the PO lines alone select the same rows: pos_receive_item
-    // has an index on item_master_id and none on purchase_item_id, and with it the query reads a
-    // few rows instead of the whole table (measured: 12 ms instead of 4 s on 600 thousand lines).
-    // This assumes that a receipt line carries the item of its PO line. Step 3 guarantees it for
-    // every document this app writes; for documents of the admin system the owner checks it once
-    // on the real data (see docs/invariants/sync-concurrency.md).
-    .where(
-      and(
-        inArray(posReceiveItem.purchaseItemId, purchaseItemIds),
-        inArray(posReceiveItem.itemMasterId, itemIds),
-      ),
-    )
-    .groupBy(posReceiveItem.purchaseItemId)
-
-  const evaluation = evaluateSession(
-    session.items.map((item) => ({ purchaseItemId: item.purchaseItemId, qty: item.qty })),
-    purchaseItemRows.map((row) => ({
-      purchaseItemId: String(row.purchaseItemId),
-      orderedQty: Number(row.qty ?? 0),
-    })),
-    alreadyRows.map((row) => ({
-      purchaseItemId: String(row.purchaseItemId),
-      receivedQty: Number(row.receivedQty ?? 0),
-    })),
-  )
-
-  // 5b) Document finances: compute per-line & total (data sourced from PO).
+  // 5) Document finances: compute per-line & total (data sourced from PO).
   //     - item discount prorated against received qty
   //     - tax follows PO price_include_tax (0 = price excludes tax)
   //     - all figures rounded to 2 decimals (round half-up) via dec2()
   const lineFinancials: ReturnType<typeof computeLineFinance>[] = []
   let itemsTotalAmount = 0
-  for (let index = 0; index < evaluation.lines.length; index += 1) {
-    const line = evaluation.lines[index]!
+  for (const line of session.items) {
     const purchaseItem = byPurchaseItem.get(line.purchaseItemId)!
     const finance = computeLineFinance({
-      qtyReceived: line.sessionQty,
+      qtyReceived: dec2(line.qty),
       qtyOrdered: Number(purchaseItem.qty ?? 0),
       amount: Number(purchaseItem.amount ?? 0),
       discountAmountOrdered: Number(purchaseItem.discountAmount ?? 0),
@@ -599,8 +594,8 @@ async function planSession(
       vendorId,
       byPurchaseItem,
       stockUomByItem,
+      purchaseItemIds,
       itemIds,
-      evaluation,
       lineFinancials,
       headerFinance,
       sanitized,
@@ -611,10 +606,18 @@ async function planSession(
 }
 
 /**
+ * Name of the lock every document is written under. ONE name for all months: the numbering only
+ * needs one lock per month, but the qty already received is summed over all documents of a PO
+ * line, so two documents dated in different months must not be written at the same time either.
+ */
+const DOCUMENT_LOCK = 'stockops:doc'
+
+/**
  * Step 7: the document and all its lines in ONE transaction. A half-written receipt is wrong in
  * admin and invisible to the device, which would retry and duplicate it. The lock around the
- * transaction serializes the numbering — the counter is MAX(counter) + 1 for the month, which
- * two concurrent pushes would otherwise read as the same value.
+ * transaction serializes what depends on the documents stored before this one: the counter (it is
+ * MAX(counter) + 1 for the month, which two concurrent pushes would otherwise read as the same
+ * value) and the qty already received (which decides over-receive).
  */
 async function writeReceiveDocument(
   ctx: SyncContext,
@@ -627,8 +630,8 @@ async function writeReceiveDocument(
     vendorId,
     byPurchaseItem,
     stockUomByItem,
+    purchaseItemIds,
     itemIds,
-    evaluation,
     lineFinancials,
     headerFinance,
     sanitized,
@@ -636,7 +639,7 @@ async function writeReceiveDocument(
     now,
   } = plan
 
-  return withNamedLock(`stockops:doc:${prefixNumber}`, async () =>
+  return withNamedLock(DOCUMENT_LOCK, async () =>
     ctx.db.transaction(async (tx) => {
       // Re-check idempotency inside the lock.
       const existingInTx = await findExistingReceive(
@@ -646,6 +649,21 @@ async function writeReceiveDocument(
         idempotencyFloorId,
       )
       if (existingInTx) return buildReplayResult(tx, session, existingInTx)
+
+      // Counted HERE, under the lock and inside the transaction, never earlier: every document
+      // written before this one is committed by now, so it is part of the total.
+      const alreadyRows = await readAlreadyReceived(tx, purchaseItemIds, itemIds)
+      const evaluation = evaluateSession(
+        session.items.map((item) => ({ purchaseItemId: item.purchaseItemId, qty: item.qty })),
+        [...byPurchaseItem.values()].map((row) => ({
+          purchaseItemId: String(row.purchaseItemId),
+          orderedQty: Number(row.qty ?? 0),
+        })),
+        alreadyRows.map((row) => ({
+          purchaseItemId: String(row.purchaseItemId),
+          receivedQty: Number(row.receivedQty ?? 0),
+        })),
+      )
 
       const counterRows = rowsOf<Row>(
         await tx.execute(

@@ -12,4 +12,6 @@ A `RUNNING` session whose owner lost access becomes read-only with a warning ban
 
 A login and the automatic sync it triggers both want a current PO list, so `loginOnline` calls `refreshPurchases({ skipIfFresh: true })`: inside the sync queue it is skipped when the list was swapped within `PURCHASES_FRESH_MS`, nothing is waiting to be retried, and the coverage still matches (`isPurchaseListFresh`). The manual refresh button never skips.
 
-Deliberately not covered: the over-receive worklist stays global; older app versions are not blocked (the server filters their pull and refuses their push).
+The over-receive list follows the same rule: `overReceiveWorklistFn` shows only the locations of the credentials it is sent (`resolvePullScope`), and the screen sends only the signed-in operator's credential (`tests/component/over-receive-worklist.test.tsx`).
+
+Deliberately not covered: older app versions are not blocked (the server filters their pull and refuses their push).

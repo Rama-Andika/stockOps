@@ -90,7 +90,7 @@ export function SessionGroupList({
         {/* Says the one thing the rows cannot: these documents are NOT waiting for their owner to
             come back before they can be sent. Pressing Kirim pushes the whole outbox, which is a
             device-level action by design — see the note in
-            features/receiving/cockpit/session-cockpit.tsx. */}
+            features/receiving/cockpit/session-read-only.tsx. */}
         <p className="text-sm text-fg-subtle">
           Hanya bisa dilihat. Dokumen yang sudah selesai tetap ikut terkirim saat kamu menekan
           Kirim.

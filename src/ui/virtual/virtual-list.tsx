@@ -75,7 +75,7 @@ export interface VirtualListProps<T> {
    *
    * The cockpit is the worked example: whether a session line shows "Dipesan N" depends on a PO
    * map that loads a Dexie round later than the lines themselves, so it is folded into the array
-   * (`lineRows` in features/receiving/cockpit/session-cockpit.tsx) instead of being read where
+   * (`lineRows` in features/receiving/cockpit/session-line-list.tsx) instead of being read where
    * the row is drawn.
    */
   rows: readonly T[]

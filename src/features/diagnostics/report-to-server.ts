@@ -8,16 +8,8 @@ import { createClientErrorReporter, type ClientErrorReport } from './client-erro
  * is a known device before it writes anything into its log.
  */
 const reporter = createClientErrorReporter(async (report) => {
-  const cached = await localRepo.listCredentials()
   await reportClientErrorFn({
-    data: {
-      ...report,
-      credentials: cached.map(({ userId, loginId, fingerprint }) => ({
-        userId,
-        loginId,
-        fingerprint,
-      })),
-    },
+    data: { ...report, credentials: await localRepo.listCredentialFingerprints() },
   })
 })
 

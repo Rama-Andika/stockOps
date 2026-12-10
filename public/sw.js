@@ -22,20 +22,27 @@ const BUILD_TIME = 'dev'
 const BASE_PATH = '/'
 const TENANT_SLUG = ''
 
-// CACHE_PREFIX scopes the cache per tenant/client subpath (e.g. stockops-unclejo).
+// CACHE_PREFIX scopes the cache per tenant/client subpath (e.g. stockops|unclejo|).
 // This guarantees that activating an update on one tenant will NEVER delete the cached
 // shell or assets of another tenant hosted under a different subpath on the same domain.
-const CACHE_PREFIX = TENANT_SLUG ? `stockops-${TENANT_SLUG}` : 'stockops'
-const CACHE_VERSION = `${CACHE_PREFIX}-${APP_VERSION}-${BUILD_TIME}`
+// The closing '|' is what makes that true: no path contains it, so the prefix of one tenant can
+// never be the start of another's name ("unclejo" and "unclejo.dev").
+const CACHE_PREFIX = `stockops|${TENANT_SLUG}|`
+const CACHE_VERSION = `${CACHE_PREFIX}${APP_VERSION}|${BUILD_TIME}`
+// Caches were once named "stockops-<tenant>-<version>-…". Those of this tenant are recognised by
+// the version (or "dev") that follows the tenant, so another tenant's are left alone.
+const OLD_NAME_PREFIX = TENANT_SLUG ? `stockops-${TENANT_SLUG}-` : 'stockops-'
+const OLD_NAME_VERSION = /^(dev-|\d+\.\d+\.\d+)/
 const SHELL_CACHE = `${CACHE_VERSION}-shell`
 const ASSET_CACHE = `${CACHE_VERSION}-assets`
 const SHELL_URL = `${BASE_PATH}_shell.html`
 const OFFLINE_URL = `${BASE_PATH}offline.html`
 const PRECACHE_MANIFEST = `${BASE_PATH}precache-manifest.json`
 
+// Nice to have offline: one of these failing never blocks an update. The shell and the build
+// assets are not in this list, because they are required (see precacheBuild).
 const PRECACHE_URLS = [
   BASE_PATH,
-  SHELL_URL,
   `${BASE_PATH}manifest.webmanifest`,
   `${BASE_PATH}icon.svg`,
   `${BASE_PATH}icon-192.png`,
@@ -43,43 +50,39 @@ const PRECACHE_URLS = [
   OFFLINE_URL,
 ]
 
+/** Downloads one file into a cache, past the HTTP cache. Throws unless the server sends it. */
+async function download(cache, url) {
+  const response = await fetch(new Request(url, { cache: 'reload' }))
+  if (!response.ok) throw new Error(`Gagal mengunduh ${url}: ${response.status}`)
+  await cache.put(url, response)
+}
+
+/**
+ * The shell and ALL build assets (including per-route chunks), so offline navigation to any
+ * route finds its chunk. Throws when a single one is missing.
+ */
+async function precacheBuild(shell) {
+  const manifest = await fetch(new Request(PRECACHE_MANIFEST, { cache: 'reload' }))
+  if (!manifest.ok) throw new Error(`Gagal mengunduh ${PRECACHE_MANIFEST}: ${manifest.status}`)
+  const urls = await manifest.json()
+  const assets = await caches.open(ASSET_CACHE)
+  await Promise.all([download(shell, SHELL_URL), ...urls.map((url) => download(assets, url))])
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const shell = await caches.open(SHELL_CACHE)
-      await Promise.all(
-        PRECACHE_URLS.map(async (url) => {
-          try {
-            const response = await fetch(new Request(url, { cache: 'reload' }))
-            if (response && response.ok) await shell.put(url, response)
-          } catch {
-            // Ignore: a single asset failure should not fail installation.
-          }
-        }),
-      )
+      await Promise.all(PRECACHE_URLS.map((url) => download(shell, url).catch(() => {})))
 
-      // Precache ALL build assets (including per-route chunks) so that
-      // offline navigation to any route does not fail loading chunks.
       try {
-        const manifestResponse = await fetch(new Request(PRECACHE_MANIFEST, { cache: 'reload' }))
-        if (manifestResponse.ok) {
-          const urls = await manifestResponse.json()
-          if (Array.isArray(urls)) {
-            const assets = await caches.open(ASSET_CACHE)
-            await Promise.all(
-              urls.map(async (url) => {
-                try {
-                  const response = await fetch(new Request(url, { cache: 'reload' }))
-                  if (response && response.ok) await assets.put(url, response)
-                } catch {
-                  // ignore
-                }
-              }),
-            )
-          }
-        }
-      } catch {
-        // Manifest not yet available (e.g. during dev) — proceed without asset precaching.
+        await precacheBuild(shell)
+      } catch (error) {
+        // A failed install is the safe outcome: the old worker and its complete cache stay, and
+        // the browser tries again later. Installed with a hole, this version would be activated,
+        // delete that cache, and the app would stop opening offline.
+        // Under `npm run dev` there is no build and no manifest, so there it is ignored.
+        if (APP_VERSION !== 'dev') throw error
       }
 
       // NO skipWaiting() here, ON PURPOSE. This is the one line that turns a forced update into
@@ -95,11 +98,14 @@ self.addEventListener('activate', (event) => {
       const keys = await caches.keys()
       // Only delete older caches belonging to THIS tenant/client. Never delete caches of
       // another tenant on the same origin.
-      await Promise.all(
-        keys
-          .filter((key) => key.startsWith(CACHE_PREFIX) && !key.startsWith(CACHE_VERSION))
-          .map((key) => caches.delete(key)),
-      )
+      const outdated = keys.filter((key) => {
+        if (key.startsWith(CACHE_PREFIX)) return !key.startsWith(CACHE_VERSION)
+        return (
+          key.startsWith(OLD_NAME_PREFIX) &&
+          OLD_NAME_VERSION.test(key.slice(OLD_NAME_PREFIX.length))
+        )
+      })
+      await Promise.all(outdated.map((key) => caches.delete(key)))
       await self.clients.claim()
     })(),
   )

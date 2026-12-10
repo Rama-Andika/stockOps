@@ -57,6 +57,35 @@ describe('sync-service: many pushes at the same moment', () => {
     )
   }, 60_000)
 
+  /** Two pushes of 8 each at the same moment, for a PO line that ordered 10. */
+  async function pushTwiceAtOnce(secondReceiveDate: string) {
+    const first = pushOf(1)
+    const second = pushOf(2)
+    for (const push of [first, second]) push.sessions[0]!.items[0]!.qty = 8
+    second.sessions[0]!.receiveDate = secondReceiveDate
+    const answers = await Promise.all([
+      syncPush(first, { now: NOW }),
+      syncPush(second, { now: NOW }),
+    ])
+    return answers.flatMap((answer) => answer.results)
+  }
+
+  // 8 + 8 = 16 against 10 ordered, so exactly one document must carry the excess of 6.
+  it('flags one of two simultaneous pushes that exceed the order together', async () => {
+    const results = await pushTwiceAtOnce('2025-10-25 17:00:00')
+
+    expect(results.map((result) => result.status)).toEqual(['SYNCED', 'SYNCED'])
+    expect(results.map((result) => result.excessTotal).sort()).toEqual([0, 6])
+  })
+
+  // Receipts dated in different months have separate number counters, but the same PO line.
+  it('flags it too when the two receipts are dated in different months', async () => {
+    const results = await pushTwiceAtOnce('2025-09-30 17:00:00')
+
+    expect(results.map((result) => result.status)).toEqual(['SYNCED', 'SYNCED'])
+    expect(results.map((result) => result.excessTotal).sort()).toEqual([0, 6])
+  })
+
   it('writes the duration and the waiting time of a push in its log line', async () => {
     const capture = captureLogs()
     try {
