@@ -65,7 +65,7 @@ export const CONNECTIONS_PER_SESSION = 3
  */
 export const SYNC_MAX_CONCURRENT_SESSIONS = 3
 
-const sessionLimiter = createLimiter(SYNC_MAX_CONCURRENT_SESSIONS)
+export const sessionLimiter = createLimiter(SYNC_MAX_CONCURRENT_SESSIONS)
 
 /**
  * Lines of a receiving document written with one INSERT statement. A session may hold up to 5000

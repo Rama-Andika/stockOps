@@ -47,7 +47,7 @@ export function SessionOwnerGate({
             {/* The way out, said here because the gate is a dead end otherwise: receiving the
                 same PO yourself is allowed and starts from the PO list. */}
             <p className="mt-2 text-sm text-fg-subtle">
-              Mau menerima barang sendiri? Buka PO-nya dari daftar PO dan mulai sesi baru.
+              Mau menerima barang sendiri? Buka dokumennya lewat menu Dokumen dan mulai sesi baru.
             </p>
           </div>
         </div>

@@ -64,6 +64,8 @@ const REJECTION_REASON: Readonly<Record<string, string>> = {
   PURCHASE_NOT_FOUND: 'PO ini sudah tidak ada di admin.',
   PURCHASE_NOT_CHECKED: 'PO ini sudah ditutup di admin.',
   VALIDATION: 'Isi dokumen ini ditolak server.',
+  TRANSFER_NOT_FOUND: 'Transfer ini sudah tidak ada di admin.',
+  TRANSFER_CLOSED: 'Transfer ini sudah diterima, dibatalkan, atau diurus admin di ERP.',
 }
 
 /**

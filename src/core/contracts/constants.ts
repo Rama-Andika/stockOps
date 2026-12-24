@@ -59,6 +59,31 @@ export const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
 }
 
 /**
+ * Transfer documents (`pos_transfer`). The ERP writes the status WITH a space. Stock rows of a
+ * transfer use type 2 for goods leaving a location and type 3 for goods arriving; between send and
+ * receive they sit in the one `pos_location` whose type is 'In Transit'.
+ */
+export const TRANSFER_STATUS_IN_TRANSIT = 'IN TRANSIT'
+export const TRANSFER_STATUS_APPROVED = 'APPROVED'
+export const TRANSIT_LOCATION_TYPE = 'In Transit'
+export const STOCK_TYPE_TRANSFER_OUT = 2
+export const STOCK_TYPE_TRANSFER_IN = 3
+/** `document_history.type` under which the ERP keeps the history of a transfer document. */
+export const HISTORY_TYPE_TRANSFER = 0
+/** Longest note an operator may add to the documents created for a difference. */
+export const TRANSFER_NOTE_MAX_LENGTH = 200
+/**
+ * The admin edited the document after the operator counted it. Nothing was written; the session goes
+ * back to RUNNING with its scans so the operator can check them against the new document.
+ */
+export const TRANSFER_CHANGED_CODE = 'TRANSFER_CHANGED'
+/**
+ * The ERP data of the document is not complete enough to receive it (no matching transit stock).
+ * Temporary: the admin fixes it in the ERP and the next sync goes through.
+ */
+export const TRANSFER_BLOCKED_CODE = 'TRANSFER_BLOCKED'
+
+/**
  * Server failure codes that are PERMANENT: the session is rejected & cannot
  * be retried (e.g., PO closed/deleted, or invalid items).
  */
@@ -66,6 +91,8 @@ export const PERMANENT_REJECT_CODES: readonly string[] = [
   'PURCHASE_NOT_FOUND',
   'PURCHASE_NOT_CHECKED',
   'VALIDATION',
+  'TRANSFER_NOT_FOUND',
+  'TRANSFER_CLOSED',
 ]
 
 /**
@@ -184,3 +211,5 @@ export const PURCHASE_COVERAGE_META_KEY = 'pullCoverage'
  * retried on every automatic sync.
  */
 export const ACCESS_RETRY_BACKOFF_MS = 15 * 60_000
+/** Refusals that only an admin can clear: automatic syncs wait out the pause above. */
+export const BACKOFF_CODES: readonly string[] = ['LOCATION_FORBIDDEN', 'TRANSFER_BLOCKED']

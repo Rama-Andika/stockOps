@@ -14,6 +14,16 @@ import { DIAG_EVENT } from '~/core/contracts/diag-events'
 import { CURRENT_USER_KEY, isBrowser } from '~/app/store/helpers'
 import type { ActionResult, AppState, CurrentUser, SyncState } from '~/app/store/types'
 
+/** Refusals that mean the downloaded document list no longer matches the ERP. */
+const REFRESH_CODES = [
+  'PURCHASE_NOT_CHECKED',
+  'PURCHASE_NOT_FOUND',
+  'TRANSFER_NOT_FOUND',
+  'TRANSFER_CLOSED',
+  'TRANSFER_CHANGED',
+  'TRANSFER_BLOCKED',
+]
+
 export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, get) => {
   // ONE queue for everything that pushes to or replaces local data: sync() (auto-sync, Upload
   // button, finalize, retry), downloadData() and refreshPurchases(). A task starts only after the
@@ -55,13 +65,13 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
       await setPurchasesStale(false)
       return true
     } catch (error) {
-      const reason = error instanceof Error ? error.message : 'Gagal memperbarui PO.'
+      const reason = error instanceof Error ? error.message : 'Gagal memperbarui dokumen.'
       try {
         await localRepo.logEvent({
           level: 'warn',
           category: 'sync',
           event: DIAG_EVENT.REFRESH_PO_RETRY_PENDING,
-          message: `Refresh PO gagal, akan dicoba lagi: ${reason}`,
+          message: `Refresh dokumen gagal, akan dicoba lagi: ${reason}`,
         })
       } catch {
         // Bookkeeping must not turn a sync result into an error.
@@ -102,14 +112,13 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
       })
 
       // Refresh the PO list from the server when:
-      // - a session was rejected because the PO was closed/deleted (remove it locally), or
+      // - a session was refused because its document was closed, deleted or changed, or
       // - the server answered IDEMPOTENT_REPLAY: the document already existed, so the local
       //   receivedQty was not incremented and must come from the server snapshot instead.
       const needsPurchaseRefresh = outcome.results.some(
         (result) =>
           result.code === 'IDEMPOTENT_REPLAY' ||
-          (result.status === 'FAILED' &&
-            (result.code === 'PURCHASE_NOT_CHECKED' || result.code === 'PURCHASE_NOT_FOUND')),
+          (result.status === 'FAILED' && REFRESH_CODES.includes(result.code ?? '')),
       )
       // A refresh that failed after an earlier sync (flag set by refreshPurchasesAfterSync) is
       // retried here, even when nothing was pushed this time.
@@ -145,7 +154,7 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
       }
       if (outcome.error) return { ok: false, message: outcome.error }
       const refreshNote = purchaseRefreshFailed
-        ? ' Daftar PO belum diperbarui dan akan dicoba lagi.'
+        ? ' Daftar dokumen belum diperbarui dan akan dicoba lagi.'
         : ''
       if (outcome.attempted === 0) {
         return { ok: true, message: `Tidak ada data yang perlu dikirim.${refreshNote}` }
@@ -217,7 +226,7 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
             },
           })
           await get().refresh()
-          return { ok: true, message: 'Data master & PO berhasil diunduh.' }
+          return { ok: true, message: 'Data master, PO & transfer berhasil diunduh.' }
         } catch (error) {
           return {
             ok: false,
@@ -249,7 +258,7 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
           // The check runs inside the queue, after whatever was ahead of it (typically the sync a
           // login triggers) has finished, which is the moment "fresh" can be answered honestly.
           if (skipIfFresh && (await localRepo.isPurchaseListFresh(PURCHASES_FRESH_MS))) {
-            return { ok: true, message: 'Daftar PO sudah diperbarui.' }
+            return { ok: true, message: 'Daftar dokumen sudah diperbarui.' }
           }
           const result = await refreshPurchases(localRepo, serverTransport)
           await get().refresh()
@@ -261,19 +270,19 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
           }
           return {
             ok: true,
-            message: `Daftar PO disegarkan. ${result.purchases} PO aktif (CHECKED).`,
+            message: `Daftar dokumen disegarkan. ${result.purchases} PO aktif (CHECKED).`,
           }
         } catch (error) {
-          const reason = error instanceof Error ? error.message : 'Gagal memperbarui PO.'
+          const reason = error instanceof Error ? error.message : 'Gagal memperbarui dokumen.'
           // The manual button's own failure path. Without this, the only refresh failure with a
-          // trace would be the automatic one after a sync — and "saya sudah tekan Refresh PO tapi
+          // trace would be the automatic one after a sync — and "saya sudah tekan Refresh Dokumen tapi
           // PO-nya tidak berubah" would stay unanswerable.
           try {
             await localRepo.logEvent({
               level: 'warn',
               category: 'pull',
               event: DIAG_EVENT.REFRESH_PO_FAILED,
-              message: `Refresh PO gagal: ${reason}`,
+              message: `Refresh dokumen gagal: ${reason}`,
             })
           } catch {
             // Bookkeeping must not turn a refresh result into something else.

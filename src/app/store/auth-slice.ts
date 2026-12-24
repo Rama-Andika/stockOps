@@ -102,8 +102,8 @@ export const createAuthSlice: StateCreator<AppState, [], [], AuthState> = (set, 
       // list (it raises the stale flag for a user whose locations the device just learned).
       const po = await get().refreshPurchases({ skipIfFresh: true })
       return po.ok
-        ? { ok: true, message: 'Login berhasil. Daftar PO diperbarui.' }
-        : { ok: true, message: `Login berhasil, tetapi pembaruan PO gagal: ${po.message}` }
+        ? { ok: true, message: 'Login berhasil. Daftar dokumen diperbarui.' }
+        : { ok: true, message: `Login berhasil, tetapi pembaruan dokumen gagal: ${po.message}` }
     },
 
     loginOffline: async (loginId, password) => {

@@ -86,6 +86,41 @@ export function Notice({ tone = 'info', children }: { tone?: Tone; children: Rea
   )
 }
 
+/** A row of equal-width buttons of which exactly one is pressed. */
+export function ChoiceRow<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+  className = '',
+}: {
+  label: string
+  options: ReadonlyArray<{ id: T; label: string }>
+  value: T
+  onChange: (next: T) => void
+  className?: string
+}) {
+  return (
+    <div role="group" aria-label={label} className={`flex gap-1.5 ${className}`}>
+      {options.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          aria-pressed={value === option.id}
+          className={`touch-target flex-1 rounded-lg px-1 text-sm font-bold transition ${
+            value === option.id
+              ? 'bg-brand text-on-brand'
+              : 'bg-control text-fg hover:bg-control-off'
+          }`}
+          onClick={() => onChange(option.id)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function Field({
   label,
   hint,

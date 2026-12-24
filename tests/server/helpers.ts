@@ -18,6 +18,10 @@ export const TEST_TABLES = [
   'segment_user',
   'segment_detail',
   'segment',
+  'pos_location',
+  'pos_transfer',
+  'pos_transfer_item',
+  'pos_stock',
 ] as const
 
 /** Reference fixture data (recreated for each test). */
@@ -214,6 +218,87 @@ export function makeSessionPayload(overrides: Partial<Record<string, unknown>> =
     ],
   }
   return { ...base, ...overrides }
+}
+
+/**
+ * One transfer from location L1 (code 281) to L2 (code 127), as the ERP leaves it after "send":
+ * status IN TRANSIT and two stock rows per item (out of L1, into the transit location).
+ * Line 1: item I1 x10. Line 2: item I2 x5.
+ */
+export const TRANSFER = {
+  id: '5044049563451836120',
+  number: '28110250009',
+  transitLocation: '72059234872541554',
+  fromCode: '281',
+  toCode: '127',
+  items: [
+    { id: '5044049563451836201', itemMasterId: FIXTURE.item.I1, qty: 10 },
+    { id: '5044049563451836202', itemMasterId: FIXTURE.item.I2, qty: 5 },
+  ],
+}
+
+export interface TransferSeed {
+  id?: string
+  number?: string
+  status?: string
+  note?: string
+  items?: ReadonlyArray<{ id: string; itemMasterId: string; qty: number }>
+  /** false: the ERP never posted the send to stock. */
+  withStock?: boolean
+}
+
+export async function seedTransfer(seed: TransferSeed = {}): Promise<void> {
+  const db = getDb()
+  const { L1, L2 } = FIXTURE.location
+  const id = BigInt(seed.id ?? TRANSFER.id)
+  const number = seed.number ?? TRANSFER.number
+  const items = seed.items ?? TRANSFER.items
+  const user = BigInt(FIXTURE.user.ACTIVE_2)
+
+  await db.execute(sql`
+    INSERT IGNORE INTO pos_location (location_id, type, name, code) VALUES
+      (${BigInt(L1)}, 'Store', 'BALI MADOLAN', ${TRANSFER.fromCode}),
+      (${BigInt(L2)}, 'Store', 'CM TAMAN GRIYA', ${TRANSFER.toCode}),
+      (${BigInt(TRANSFER.transitLocation)}, 'In Transit', 'In Transit', '')
+  `)
+  await db.execute(sql`
+    INSERT INTO pos_transfer
+      (transfer_id, date, status, from_location_id, to_location_id, note, counter, number,
+       approval_3, approval_3_date, user_id, prefix_number, type, created_at)
+    VALUES
+      (${id}, '2025-10-25 08:00:00', ${seed.status ?? 'IN TRANSIT'}, ${BigInt(L1)}, ${BigInt(L2)},
+       ${seed.note ?? ''}, 9, ${number}, ${user}, '2025-10-25 08:00:00', ${user},
+       ${number.slice(0, -4)}, 0, '2025-10-25 07:59:00')
+  `)
+
+  let stockSeq = 0n
+  for (const item of items) {
+    const itemId = BigInt(item.id)
+    await db.execute(sql`
+      INSERT INTO pos_transfer_item
+        (transfer_item_id, transfer_id, item_master_id, qty, price, amount, note, type,
+         item_barcode, qty_stock, qty_approve, qty_checked)
+      VALUES
+        (${itemId}, ${id}, ${BigInt(item.itemMasterId)}, ${item.qty}, 2800, ${item.qty * 2800},
+         '', 0, '22001771', 95, 0, ${item.qty})
+    `)
+    if (seed.withStock === false) continue
+    for (const [location, type, inOut] of [
+      [L1, 2, -1],
+      [TRANSFER.transitLocation, 3, 1],
+    ] as const) {
+      stockSeq += 1n
+      await db.execute(sql`
+        INSERT INTO pos_stock
+          (stock_id, location_id, type, qty, price, total, item_master_id, item_name, unit_id,
+           in_out, date, user_id, no_faktur, transfer_id, transfer_item_id, status)
+        VALUES
+          (${itemId + 1000n * stockSeq}, ${BigInt(location)}, ${type}, ${item.qty}, 2800,
+           ${item.qty * 2800}, ${BigInt(item.itemMasterId)}, 'BARANG UJI', ${BigInt(FIXTURE.uom.PCS)},
+           ${inOut}, '2025-10-25 08:00:00', ${user}, ${number}, ${id}, ${itemId}, 'APPROVED')
+      `)
+    }
+  }
 }
 
 /** Every location of the fixture; what a pull may send when the test is not about access. */

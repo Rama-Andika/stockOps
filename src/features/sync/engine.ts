@@ -1,12 +1,14 @@
 import type { LocalRepository } from '~/data/local-repo'
 import type { LocalSession, LocalSessionItem } from '~/data/local-db'
 import type { SyncTransport } from '~/features/sync/transport'
+import { toTransferDocuments } from '~/features/sync/transfer-rows'
 import { serverTransport } from '~/features/sync/transport'
 import {
   DEFAULT_PULL_CHUNK_SIZE,
   MAX_PUSH_BYTES,
   MAX_PUSH_SESSIONS,
   PERMANENT_REJECT_CODES,
+  TRANSFER_CHANGED_CODE,
   SESSION_STATUS,
 } from '~/core/contracts/constants'
 import {
@@ -21,6 +23,9 @@ import {
   locationRowSchema,
   purchaseItemRowSchema,
   purchaseRowSchema,
+  transferItemRowSchema,
+  transferRowSchema,
+  type TransferSessionInput,
   unitRowSchema,
   vendorItemRowSchema,
   vendorRowSchema,
@@ -102,6 +107,8 @@ export const PULL_KIND_ORDER: PullKind[] = [
   'vendorItems',
   'purchases',
   'purchaseItems',
+  'transfers',
+  'transferItems',
 ]
 
 export interface PullProgressEvent {
@@ -263,9 +270,17 @@ export async function pullAllData(
       vendorItems: validated('vendorItems', vendorItemRowSchema),
     }
     const locations = validated('locations', locationRowSchema)
+    const transfers = toTransferDocuments(
+      validated('transfers', transferRowSchema),
+      validated('transferItems', transferItemRowSchema),
+    )
 
     phase = 'swap'
-    await repo.replaceMasterData(snapshot)
+    await repo.replaceMasterData({
+      ...snapshot,
+      purchases: [...snapshot.purchases, ...transfers.purchases],
+      purchaseItems: [...snapshot.purchaseItems, ...transfers.purchaseItems],
+    })
     await repo.replaceLocations(locations)
 
     await repo.markPurchasesPulled()
@@ -287,7 +302,7 @@ export async function pullAllData(
     level: 'info',
     category: 'pull',
     event: DIAG_EVENT.PULL_RUN,
-    message: `Unduh data selesai: ${counts.purchases ?? 0} PO, ${counts.items ?? 0} barang.`,
+    message: `Unduh data selesai: ${counts.purchases ?? 0} PO, ${counts.transfers ?? 0} transfer, ${counts.items ?? 0} barang.`,
     detail: { ...counts },
   })
   return { counts, pulledAt: new Date().toISOString() }
@@ -333,6 +348,22 @@ export async function refreshPurchases(
     timeoutMs,
     options.onProgress,
   )
+  const transfers = await fetchAllChunks(
+    transport,
+    'transfers',
+    chunkSize,
+    credentials,
+    timeoutMs,
+    options.onProgress,
+  )
+  const transferItems = await fetchAllChunks(
+    transport,
+    'transferItems',
+    chunkSize,
+    credentials,
+    timeoutMs,
+    options.onProgress,
+  )
   // Location names almost never change, so they are downloaded again only when the device has none
   // or when the users' locations differ from what the last download covered (a new location has
   // no name yet). Asked BEFORE the coverage is recorded below, which makes it current. A renamed
@@ -355,18 +386,28 @@ export async function refreshPurchases(
   const locationRows = locations
     ? parsePulled('locations', locationRowSchema, locations.rows)
     : null
-  await repo.replacePurchases(purchaseRows, purchaseItemRows)
+  const transferRows = toTransferDocuments(
+    parsePulled('transfers', transferRowSchema, transfers.rows),
+    parsePulled('transferItems', transferItemRowSchema, transferItems.rows),
+  )
+  await repo.replacePurchases(
+    [...purchaseRows, ...transferRows.purchases],
+    [...purchaseItemRows, ...transferRows.purchaseItems],
+  )
   if (locationRows) await repo.replaceLocations(locationRows)
   await repo.markPurchasesPulled()
 
   const after = await repo.listPurchases()
   const afterIds = new Set(after.map((purchase) => purchase.purchaseId))
-  const removed = before.filter((purchase) => !afterIds.has(purchase.purchaseId))
+  // Reported to the operator as "PO dihapus", so a received transfer leaving the list is not counted.
+  const removed = before.filter(
+    (purchase) => purchase.kind !== 'TRANSFER' && !afterIds.has(purchase.purchaseId),
+  )
   await safeLog(repo, {
     level: 'info',
     category: 'pull',
     event: DIAG_EVENT.REFRESH_PO_RUN,
-    message: `Daftar PO disegarkan: ${purchases.rows.length} PO aktif, ${removed.length} dihapus.`,
+    message: `Daftar dokumen disegarkan: ${purchases.rows.length} PO aktif, ${removed.length} dihapus.`,
     detail: {
       purchases: purchases.rows.length,
       purchaseItems: purchaseItems.rows.length,
@@ -456,6 +497,28 @@ export function buildSessionPayload(
   }
 }
 
+/** The transfer counterpart of `buildSessionPayload`. No unit and no document data: the server has both. */
+export function buildTransferPayload(
+  session: LocalSession,
+  items: readonly LocalSessionItem[],
+): TransferSessionInput {
+  return {
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    userId: session.userId,
+    transferId: session.purchaseId,
+    receiveDate: session.receiveDate,
+    finalizedAt: session.finalizedAt ?? new Date().toISOString(),
+    note: session.transferNote ?? '',
+    expected: session.expected ?? [],
+    lines: items.map((line) => ({
+      clientLineId: line.lineId,
+      itemMasterId: line.itemMasterId,
+      qty: line.qty,
+    })),
+  }
+}
+
 export interface SyncOutcome {
   attempted: number
   synced: number
@@ -523,19 +586,53 @@ export async function buildPayloads(
 }
 
 /**
+ * The payloads of the transfer sessions. They do not need the document to be on the device: the
+ * session carries what was confirmed.
+ * shortcut: no byte limit like `buildPayloads`; 200 transfer sessions stay far below it.
+ */
+export async function buildTransferPayloads(
+  repo: LocalRepository,
+  pending: readonly LocalSession[],
+): Promise<TransferSessionInput[]> {
+  const lines = await repo.sessionItemsBySession(pending.map((session) => session.sessionId))
+  const payloads: TransferSessionInput[] = []
+  for (const session of pending) {
+    const items = lines.get(session.sessionId) ?? []
+    if (items.length === 0 || !session.expected?.length) {
+      await repo.markFailed(session.sessionId, 'Sesi tidak memiliki item.')
+      continue
+    }
+    payloads.push(buildTransferPayload(session, items))
+  }
+  return payloads
+}
+
+/** What both push requests share: one per document kind. */
+interface SentPayload {
+  sessionId: string
+  deviceId: string
+}
+
+type Send<P> = (body: {
+  deviceId: string
+  sessions: P[]
+  credentials: CredentialFingerprint[]
+}) => Promise<PushResult>
+
+/**
  * The one push request. When it never lands nothing was stored, so every session goes back to the
  * queue as a retryable failure: the ordinary case in a warehouse, not an error.
  */
-async function sendPayloads(
+async function sendPayloads<P extends SentPayload>(
   repo: LocalRepository,
-  transport: SyncTransport,
-  payloads: readonly ReceiveSessionInput[],
+  send: Send<P>,
+  payloads: readonly P[],
   credentials: CredentialFingerprint[],
   deviceId: string | undefined,
 ): Promise<SendResult> {
   try {
     const response = await withTimeout(
-      transport.push({
+      send({
         deviceId: deviceId ?? payloads[0]!.deviceId,
         sessions: [...payloads],
         credentials,
@@ -618,7 +715,17 @@ async function applyAnswer(
 
     const code = result.code ?? ''
     const message = result.message ?? 'Gagal sinkronisasi.'
-    if (PERMANENT_REJECT_CODES.includes(code)) {
+    if (code === TRANSFER_CHANGED_CODE) {
+      await repo.reopenSession(result.sessionId, message, code)
+      await safeLog(repo, {
+        level: 'warn',
+        category: 'sync',
+        event: DIAG_EVENT.PUSH_SESSION_FAILED,
+        message,
+        sessionId: result.sessionId,
+        detail: withRequestId({ code }, requestId),
+      })
+    } else if (PERMANENT_REJECT_CODES.includes(code)) {
       await repo.markRejected(result.sessionId, message, code)
       await safeLog(repo, {
         level: 'error',
@@ -671,7 +778,7 @@ async function applyAnswer(
 async function applyAnswers(
   repo: LocalRepository,
   response: PushResult,
-  payloads: readonly ReceiveSessionInput[],
+  payloads: readonly SentPayload[],
 ): Promise<AppliedAnswers> {
   let synced = 0
   let failed = 0
@@ -758,6 +865,46 @@ async function finishRun(
   }
 }
 
+/** Sends one kind of document and applies the answers. `pendingCount` includes unsendable ones. */
+async function pushBatch<P extends SentPayload>(
+  repo: LocalRepository,
+  pendingCount: number,
+  payloads: readonly P[],
+  send: Send<P>,
+  credentials: CredentialFingerprint[],
+  deviceId: string | undefined,
+): Promise<SyncOutcome> {
+  if (pendingCount === 0) return emptyOutcome()
+  if (payloads.length === 0) {
+    await safeLog(repo, {
+      level: 'warn',
+      category: 'sync',
+      event: DIAG_EVENT.PUSH_NO_PAYLOAD,
+      message: `Tidak ada dokumen yang bisa dikirim; ${pendingCount} sesi di antrean ditandai gagal.`,
+      detail: { pending: pendingCount },
+    })
+    return { ...emptyOutcome(), attempted: pendingCount, failed: pendingCount }
+  }
+
+  await repo.markSyncingMany(payloads.map((payload) => payload.sessionId))
+
+  const sent = await sendPayloads(repo, send, payloads, credentials, deviceId)
+  if (!sent.ok) return sent.outcome
+
+  // The server's answer is in. From here on a local write error must never undo a session the
+  // server already stored, so every result is handled on its own (see applyAnswer).
+  const applied = await applyAnswers(repo, sent.response, payloads)
+  await finishRun(repo, sent.response, payloads.length, applied)
+
+  return {
+    attempted: payloads.length,
+    synced: applied.synced,
+    failed: applied.failed,
+    revokedUserIds: sent.response.revoked.map((entry) => entry.userId),
+    results: applied.handled,
+  }
+}
+
 /**
  * Sends the outbox oldest first and writes the server's answer onto each session.
  *
@@ -786,34 +933,36 @@ export async function syncOutbox(
   if (pending.length === 0) return emptyOutcome()
 
   const credentials = await repo.listCredentialFingerprints()
-  const payloads = await buildPayloads(repo, pending)
-  if (payloads.length === 0) {
-    await safeLog(repo, {
-      level: 'warn',
-      category: 'sync',
-      event: DIAG_EVENT.PUSH_NO_PAYLOAD,
-      message: `Tidak ada dokumen yang bisa dikirim; ${pending.length} sesi di antrean ditandai gagal.`,
-      detail: { pending: pending.length },
-    })
-    return { ...emptyOutcome(), attempted: pending.length, failed: pending.length }
-  }
+  const orders = pending.filter((session) => session.kind !== 'TRANSFER')
+  const transfers = pending.filter((session) => session.kind === 'TRANSFER')
 
-  await repo.markSyncingMany(payloads.map((payload) => payload.sessionId))
+  const first = await pushBatch(
+    repo,
+    orders.length,
+    await buildPayloads(repo, orders),
+    (body) => transport.push(body),
+    credentials,
+    options.deviceId,
+  )
+  // The request never landed: the second one would most likely fail the same way. The transfer
+  // sessions stay in the queue untouched.
+  if (first.error) return first
 
-  const sent = await sendPayloads(repo, transport, payloads, credentials, options.deviceId)
-  if (!sent.ok) return sent.outcome
-
-  // The server's answer is in. From here on a local write error must never undo a session the
-  // server already stored, so every result is handled on its own (see applyAnswer).
-  const applied = await applyAnswers(repo, sent.response, payloads)
-  await finishRun(repo, sent.response, payloads.length, applied)
-
+  const second = await pushBatch(
+    repo,
+    transfers.length,
+    await buildTransferPayloads(repo, transfers),
+    (body) => transport.pushTransfers(body),
+    credentials,
+    options.deviceId,
+  )
   return {
-    attempted: payloads.length,
-    synced: applied.synced,
-    failed: applied.failed,
-    revokedUserIds: sent.response.revoked.map((entry) => entry.userId),
-    results: applied.handled,
+    attempted: first.attempted + second.attempted,
+    synced: first.synced + second.synced,
+    failed: first.failed + second.failed,
+    revokedUserIds: [...new Set([...first.revokedUserIds, ...second.revokedUserIds])],
+    results: [...first.results, ...second.results],
+    error: second.error,
   }
 }
 

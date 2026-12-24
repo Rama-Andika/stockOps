@@ -4,7 +4,11 @@ import type { ReactNode } from 'react'
 import type { LocalSession } from '~/data/local-db'
 import { HoldDeleteAction } from '~/features/receiving/cockpit/hold-delete-action'
 import { ownerName } from '~/features/receiving/logic/session-owner'
-import { LOCATION_FORBIDDEN_CODE, SESSION_STATUS } from '~/core/contracts/constants'
+import {
+  LOCATION_FORBIDDEN_CODE,
+  SESSION_STATUS,
+  TRANSFER_BLOCKED_CODE,
+} from '~/core/contracts/constants'
 import { formatQty } from '~/core/format'
 import { Card } from '~/ui/primitives'
 
@@ -83,8 +87,9 @@ export function ReadOnlyBanners({
       {session.status === SESSION_STATUS.RUNNING && isOwner && !hasLocationAccess ? (
         <StatusBanner tone="warn">
           <p>
-            Kamu tidak lagi punya akses ke lokasi PO ini, jadi sesi ini hanya bisa dilihat. Hubungi
-            admin bila akses perlu dikembalikan, atau buang sesi ini dari perangkat.
+            Kamu tidak lagi punya akses ke lokasi {session.kind === 'TRANSFER' ? 'dokumen' : 'PO'}{' '}
+            ini, jadi sesi ini hanya bisa dilihat. Hubungi admin bila akses perlu dikembalikan, atau
+            buang sesi ini dari perangkat.
           </p>
         </StatusBanner>
       ) : null}
@@ -108,7 +113,7 @@ export function ReadOnlyBanners({
         <StatusBanner tone="danger">
           <p>
             <span className="font-bold text-danger-soft">Sesi ditolak server: </span>
-            {session.lastError ?? 'PO tidak dapat diterima.'}
+            {session.lastError ?? 'Dokumen tidak dapat diterima.'}
           </p>
         </StatusBanner>
       ) : null}
@@ -134,26 +139,41 @@ export function ReadOnlyBanners({
           never reach that screen's body. */}
       {session.overReceive && !hasLineBadges ? (
         <StatusBanner tone="warn">
-          <p>Kelebihan terima {formatQty(session.excessTotal)} — menunggu persetujuan admin.</p>
+          <p>
+            Kelebihan terima {formatQty(session.excessTotal)} —{' '}
+            {session.kind === 'TRANSFER'
+              ? 'sudah dibuatkan dokumen tambahan.'
+              : 'menunggu persetujuan admin.'}
+          </p>
         </StatusBanner>
       ) : null}
     </>
   )
 }
 
-/** The paperwork numbers of a finalized document, read-only. */
+/** The paperwork of a finalized document, read-only. A transfer has only the operator's note. */
 export function VendorDocumentCard({ session }: { session: LocalSession }) {
+  const isTransfer = session.kind === 'TRANSFER'
   return (
-    <Card title="Dokumen Vendor">
+    <Card title={isTransfer ? 'Dokumen Transfer' : 'Dokumen Vendor'}>
       <dl className="divide-y divide-line-soft text-sm">
-        <div className="flex items-center justify-between gap-3 py-2 first:pt-0">
-          <dt className="text-fg-subtle">Nomor Invoice</dt>
-          <dd className="font-semibold text-fg tabular-nums">{session.invoiceNumber || '-'}</dd>
-        </div>
-        <div className="flex items-center justify-between gap-3 py-2">
-          <dt className="text-fg-subtle">Surat Jalan / DO</dt>
-          <dd className="font-semibold text-fg tabular-nums">{session.doNumber || '-'}</dd>
-        </div>
+        {isTransfer ? (
+          <div className="flex items-center justify-between gap-3 py-2 first:pt-0">
+            <dt className="shrink-0 text-fg-subtle">Catatan</dt>
+            <dd className="min-w-0 font-semibold text-fg">{session.transferNote || '-'}</dd>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3 py-2 first:pt-0">
+              <dt className="text-fg-subtle">Nomor Invoice</dt>
+              <dd className="font-semibold text-fg tabular-nums">{session.invoiceNumber || '-'}</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3 py-2">
+              <dt className="text-fg-subtle">Surat Jalan / DO</dt>
+              <dd className="font-semibold text-fg tabular-nums">{session.doNumber || '-'}</dd>
+            </div>
+          </>
+        )}
         {session.receiveDate ? (
           <div className="flex items-center justify-between gap-3 py-2">
             <dt className="text-fg-subtle">Tanggal Terima</dt>
@@ -197,8 +217,10 @@ export function ReadOnlyActions({
           >
             Buka daftar Penerimaan
           </Link>
+          {/* Temporary refusals that may never clear: the owner can give up on them. */}
           {session.status === SESSION_STATUS.FAILED &&
-          session.failureCode === LOCATION_FORBIDDEN_CODE &&
+          (session.failureCode === LOCATION_FORBIDDEN_CODE ||
+            session.failureCode === TRANSFER_BLOCKED_CODE) &&
           isOwner ? (
             <HoldDeleteAction
               className="border-t border-line-soft "

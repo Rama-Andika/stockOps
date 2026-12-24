@@ -47,12 +47,14 @@ import {
  * the loop an operator repeats one-handed; this is a list of one PO's lines, opened on purpose.
  */
 export function ItemPicker({
+  isTransfer = false,
   purchaseLabel,
   items,
   onPick,
   onClose,
 }: {
   /** PO number, or the raw id when the row carries no number. */
+  isTransfer?: boolean
   purchaseLabel: string
   items: readonly PickerItem[]
   /** qty is in that line's PO unit, and it is ADDED to whatever the session already holds. */
@@ -214,6 +216,7 @@ export function ItemPicker({
           // never be carried over from the previous item.
           key={selected.purchaseItemId}
           row={selected}
+          isTransfer={isTransfer}
           onBack={() => setSelectedId(null)}
           onConfirm={(qty) => onPick(selected.purchaseItemId, qty)}
         />
@@ -224,7 +227,7 @@ export function ItemPicker({
               <Button
                 variant="ghost"
                 className="shrink-0 px-3!"
-                aria-label="Tutup daftar item PO"
+                aria-label={isTransfer ? 'Tutup daftar item' : 'Tutup daftar item PO'}
                 onClick={onClose}
               >
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
@@ -267,14 +270,18 @@ export function ItemPicker({
               {visible.length === 0 ? (
                 <EmptyState>
                   {term.trim()
-                    ? 'Tidak ada item PO yang cocok dengan pencarian itu.'
-                    : 'PO ini tidak punya item.'}
+                    ? isTransfer
+                      ? 'Tidak ada item yang cocok dengan pencarian itu.'
+                      : 'Tidak ada item PO yang cocok dengan pencarian itu.'
+                    : isTransfer
+                      ? 'Dokumen ini tidak punya item.'
+                      : 'PO ini tidak punya item.'}
                 </EmptyState>
               ) : (
                 <VirtualList
                   as="ul"
                   rows={visible}
-                  label={`Item PO ${purchaseLabel}`}
+                  label={isTransfer ? `Item transfer ${purchaseLabel}` : `Item PO ${purchaseLabel}`}
                   getKey={(row) => row.purchaseItemId}
                   rowHeight={(row) => pickerRowHeight(row)}
                   rowClassName="border-b border-line-soft"
@@ -306,7 +313,8 @@ export function ItemPicker({
                               and then forced — so two lines are both the budget and the limit. */}
                           <p className="line-clamp-2 font-semibold leading-6 text-fg">{row.name}</p>
                           <p className="truncate text-sm leading-5 text-fg-subtle">
-                            {row.code ?? '-'} · dipesan {formatQty(row.orderedQty)} {row.unit}
+                            {row.code ?? '-'} · {isTransfer ? 'dikirim' : 'dipesan'}{' '}
+                            {formatQty(row.orderedQty)} {row.unit}
                           </p>
                           {/* Two lines are reserved for this one: with all three clauses present it
                               does not fit one line at 360px. */}
@@ -353,10 +361,12 @@ export function ItemPicker({
  */
 function PickQtyPanel({
   row,
+  isTransfer,
   onBack,
   onConfirm,
 }: {
   row: PickerItem
+  isTransfer: boolean
   onBack: () => void
   onConfirm: (qty: number) => void
 }) {
@@ -409,7 +419,8 @@ function PickQtyPanel({
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
         <p className="text-sm text-fg-subtle">
-          {row.code ?? '-'} · dipesan {formatQty(row.orderedQty)} {row.unit}
+          {row.code ?? '-'} · {isTransfer ? 'dikirim' : 'dipesan'} {formatQty(row.orderedQty)}{' '}
+          {row.unit}
         </p>
         <p className="mt-1 text-sm tabular-nums text-fg-muted">
           Sudah {formatQty(row.sessionQty)} di sesi ini
@@ -431,13 +442,13 @@ function PickQtyPanel({
           <Button
             variant="secondary"
             className="px-5! py-3! text-xl"
-            aria-label="Kurangi qty satu satuan PO"
+            aria-label={isTransfer ? 'Kurangi qty satu satuan' : 'Kurangi qty satu satuan PO'}
             onClick={() => step(-1)}
           >
             −1
           </Button>
           <label htmlFor="item-picker-qty" className="sr-only">
-            Qty dalam satuan PO
+            {isTransfer ? 'Qty dalam satuan stok' : 'Qty dalam satuan PO'}
           </label>
           <input
             id="item-picker-qty"
@@ -461,7 +472,7 @@ function PickQtyPanel({
           <Button
             variant="secondary"
             className="px-5! py-3! text-xl"
-            aria-label="Tambah qty satu satuan PO"
+            aria-label={isTransfer ? 'Tambah qty satu satuan' : 'Tambah qty satu satuan PO'}
             onClick={() => step(1)}
           >
             +1

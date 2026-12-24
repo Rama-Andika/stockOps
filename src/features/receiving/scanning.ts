@@ -44,9 +44,10 @@ export async function resolveScan(
   ])
   const purchaseItem = purchaseItems.find((row) => row.itemMasterId === item.itemMasterId)
   if (!purchaseItem || !purchase) {
+    const document = purchase?.kind === 'TRANSFER' ? 'dokumen transfer' : 'PO'
     return {
       status: 'NOT_IN_PO',
-      message: `"${item.name}" bukan bagian dari PO ini.`,
+      message: `"${item.name}" bukan bagian dari ${document} ini.`,
       item,
       convQty: 1,
       convFound: false,
@@ -70,6 +71,10 @@ async function resolveWithConversion(
   purchaseItem: LocalPurchaseItem,
   item: LocalItem,
 ): Promise<ScanResolution> {
+  // A transfer is counted in the stock unit and has no vendor, so there is nothing to convert.
+  if (purchase.kind === 'TRANSFER') {
+    return { status: 'OK', message: item.name, item, purchaseItem, convQty: 1, convFound: true }
+  }
   const vendorItems = await repo.getVendorItems(purchase.vendorId, item.itemMasterId)
   const conv = resolveConvQty(vendorItems, {
     vendorId: purchase.vendorId,
@@ -112,7 +117,10 @@ async function resolvePickedItem(
   if (!purchase || !purchaseItem) {
     return {
       status: 'NOT_IN_PO',
-      message: 'Baris ini sudah tidak ada di PO. Unduh ulang data PO lewat Pengaturan.',
+      message:
+        purchase?.kind === 'TRANSFER'
+          ? 'Baris ini sudah tidak ada di dokumen transfer. Unduh ulang data lewat Pengaturan.'
+          : 'Baris ini sudah tidak ada di PO. Unduh ulang data lewat Pengaturan.',
       convQty: 1,
       convFound: false,
     }

@@ -4,6 +4,7 @@ import { Badge } from '~/ui/primitives'
 import {
   SESSION_STATUS,
   SESSION_STATUS_LABEL,
+  TRANSFER_CHANGED_CODE,
   type SessionStatus,
 } from '~/core/contracts/constants'
 import { formatDateTime, formatQty } from '~/core/format'
@@ -12,6 +13,7 @@ import { isOwnedBy, ownerName } from '~/features/receiving/logic/session-owner'
 
 /** Only the fields the row shows — so a test can build one without a whole Dexie session. */
 export interface SessionRowInput {
+  kind?: 'TRANSFER'
   sessionId: string
   status: SessionStatus
   /** Owner of the session. `LocalSession` satisfies these three without importing it. */
@@ -37,7 +39,9 @@ export interface SessionRowInput {
 function detailLine(session: SessionRowInput): string {
   switch (session.status) {
     case SESSION_STATUS.RUNNING:
-      return 'Belum selesai — buka untuk melanjutkan.'
+      return session.failureCode === TRANSFER_CHANGED_CODE
+        ? 'Dokumen diubah admin — buka dan periksa ulang.'
+        : 'Belum selesai — buka untuk melanjutkan.'
     case SESSION_STATUS.PENDING:
       return session.finalizedAt
         ? `Selesai ${formatDateTime(session.finalizedAt)} · masih di perangkat.`
@@ -92,6 +96,7 @@ export function SessionStatusRow({
           </Badge>
         </span>
         <span className="block truncate text-sm leading-5 text-fg-subtle">
+          {session.kind === 'TRANSFER' ? 'Dari ' : ''}
           {session.vendorName ?? '-'} · {itemCount} item
         </span>
         {foreignOwner ? (
@@ -116,7 +121,10 @@ export function SessionStatusRow({
             and that is this screen's subject, not the scan cockpit's. */}
         {session.overReceive ? (
           <span className="line-clamp-2 text-sm leading-5 font-semibold tabular-nums text-warn-text">
-            Kelebihan terima {formatQty(session.excessTotal)} — menunggu persetujuan admin.
+            Kelebihan terima {formatQty(session.excessTotal)} —{' '}
+            {session.kind === 'TRANSFER'
+              ? 'dibuatkan dokumen tambahan.'
+              : 'menunggu persetujuan admin.'}
           </span>
         ) : null}
       </span>

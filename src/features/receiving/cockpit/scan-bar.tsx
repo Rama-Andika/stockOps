@@ -21,7 +21,10 @@ export function ScanBar({
   onEscape,
   onOpenPicker,
   hideKeyboard = false,
+  isTransfer = false,
 }: {
+  /** A transfer is counted in the stock unit; only the labels differ. */
+  isTransfer?: boolean
   scan: string
   qty: string
   qtyTouched: boolean
@@ -52,6 +55,7 @@ export function ScanBar({
    */
   hideKeyboard?: boolean
 }) {
+  const unitKind = isTransfer ? 'satuan stok' : 'satuan PO'
   return (
     <div className="flex flex-col gap-2">
       {padOpen ? (
@@ -63,7 +67,7 @@ export function ScanBar({
           <div className="border-t border-line bg-sheet p-3 pb-[env(safe-area-inset-bottom)]">
             <p className="mb-2 text-center text-3xl font-black tabular-nums text-fg">
               {qty === '' ? '0' : qty}{' '}
-              <span className="text-base font-bold text-fg-subtle">satuan PO</span>
+              <span className="text-base font-bold text-fg-subtle">{unitKind}</span>
             </p>
             <NumericPad
               value={qtyTouched ? qty : ''}
@@ -111,7 +115,7 @@ export function ScanBar({
           onChange={(event) => onScanChange(event.target.value)}
         />
         <label htmlFor="scan-qty" className="sr-only">
-          Qty dalam satuan PO
+          Qty dalam {unitKind}
         </label>
         {/* Classes are written out explicitly to avoid conflicting utility overrides.
             w-11 on small screens provides touch-target height (56px) while maximizing
@@ -163,7 +167,7 @@ export function ScanBar({
         {onOpenPicker && !scan.trim() ? (
           <button
             type="button"
-            aria-label="Pilih item dari daftar PO"
+            aria-label={isTransfer ? 'Pilih item dari daftar dokumen' : 'Pilih item dari daftar PO'}
             className="touch-target w-11 shrink-0 rounded-lg bg-control text-fg transition hover:bg-control-off sm:w-14"
             onMouseDown={(event) => event.preventDefault()}
             onClick={onOpenPicker}

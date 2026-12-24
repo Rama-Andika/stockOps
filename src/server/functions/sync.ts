@@ -1,6 +1,10 @@
 import { createServerFn } from '@tanstack/react-start'
 import { sql } from 'drizzle-orm'
-import { overReceiveWorklistInputSchema, pushInputSchema } from '~/core/contracts/schemas'
+import {
+  overReceiveWorklistInputSchema,
+  pushInputSchema,
+  transferPushInputSchema,
+} from '~/core/contracts/schemas'
 import { getDb } from '~/server/db/client'
 import { currentRequestId } from '~/server/logging/log-context'
 import { createLogger } from '~/server/logging/logger'
@@ -9,6 +13,7 @@ import { UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { overReceiveWorklist } from '~/server/services/over-receive-worklist'
 import { resolvePullScope } from '~/server/services/pull-service'
 import { syncPush } from '~/server/services/sync-service'
+import { syncTransferPush } from '~/server/services/transfer-sync-service'
 
 /**
  * Pushes finalized sessions into the central database. Device authorization is checked inside
@@ -25,6 +30,21 @@ export const syncPushFn = createServerFn({ method: 'POST' })
       // Per-session errors are already handled inside syncPush; this only catches
       // failures before the session loop (e.g. database unreachable).
       createLogger('sync').error({ err: error, fn: 'syncPushFn' }, 'push gagal')
+      throw new Error(
+        withReference('Server gagal memproses sinkronisasi. Coba lagi beberapa saat lagi.', error),
+      )
+    }
+  })
+
+/** Receives finalized transfer sessions. Device authorization is checked inside the service. */
+export const transferPushFn = createServerFn({ method: 'POST' })
+  .validator((data: unknown) => transferPushInputSchema.parse(data))
+  .handler(async ({ data }) => {
+    try {
+      const result = await syncTransferPush(data)
+      return { ...result, requestId: currentRequestId() }
+    } catch (error) {
+      createLogger('sync').error({ err: error, fn: 'transferPushFn' }, 'push transfer gagal')
       throw new Error(
         withReference('Server gagal memproses sinkronisasi. Coba lagi beberapa saat lagi.', error),
       )

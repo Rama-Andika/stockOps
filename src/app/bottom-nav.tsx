@@ -6,7 +6,7 @@ const NAV_LINK_CLASS =
   'touch-target relative flex flex-1 flex-col items-center justify-center rounded-lg px-2 py-1 text-center'
 
 const NAV_ITEMS = [
-  { to: '/pos', label: 'Purchase Order', icon: ClipboardList },
+  { to: '/pos', label: 'Dokumen', icon: ClipboardList },
   { to: '/sessions', label: 'Penerimaan', icon: Barcode },
   { to: '/settings', label: 'Pengaturan', icon: Settings },
 ] as const

@@ -8,7 +8,11 @@
  */
 
 import { z } from 'zod'
-import { MAX_PUSH_SESSIONS, MAX_SESSION_LINES } from '~/core/contracts/constants'
+import {
+  MAX_PUSH_SESSIONS,
+  MAX_SESSION_LINES,
+  TRANSFER_NOTE_MAX_LENGTH,
+} from '~/core/contracts/constants'
 
 export const bigintString = z.string().trim().regex(/^\d+$/, 'harus berupa string angka (bigint)')
 
@@ -89,6 +93,8 @@ export const PULL_KINDS = [
   'vendors',
   'vendorItems',
   'locations',
+  'transfers',
+  'transferItems',
 ] as const
 
 export type PullKind = (typeof PULL_KINDS)[number]
@@ -176,6 +182,30 @@ export const locationRowSchema = z.object({
   name: z.string(),
 })
 
+/** A transfer on its way to one of the device's locations. */
+export const transferRowSchema = z.object({
+  transferId: pulledId,
+  number: z.string().nullable(),
+  transferDate: z.string().nullable(),
+  /** Destination: the location whose users may receive it. */
+  locationId: pulledId,
+  fromLocationName: z.string(),
+  /** True when the ERP has no matching transit stock: shown, but it cannot be received. */
+  locked: z.boolean(),
+})
+
+export const transferItemRowSchema = z.object({
+  transferItemId: pulledId,
+  transferId: pulledId,
+  itemMasterId: pulledId,
+  qty: z.string(),
+  /** The item's stock unit: a transfer line has no unit of its own. */
+  uomId: pulledId,
+})
+
+export type TransferRow = z.infer<typeof transferRowSchema>
+export type TransferItemRow = z.infer<typeof transferItemRowSchema>
+
 export const pullCellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()])
 
 export type PullCell = z.infer<typeof pullCellSchema>
@@ -244,9 +274,43 @@ export const pushInputSchema = z.object({
 
 export type PushInput = z.infer<typeof pushInputSchema>
 
+/** Total qty of one item: what a transfer document listed, or what was scanned of it. */
+const transferQtySchema = z.object({
+  itemMasterId: bigintString,
+  qty: z.number().positive('qty harus > 0'),
+})
+
+export const transferSessionInputSchema = z.object({
+  sessionId: z.string().trim().min(8).max(64),
+  deviceId: z.string().trim().min(1).max(64),
+  userId: bigintString,
+  transferId: bigintString,
+  receiveDate: z.string().min(1),
+  finalizedAt: z.string().min(1),
+  note: z.string().max(TRANSFER_NOTE_MAX_LENGTH),
+  // What the document listed when the operator confirmed. The server refuses the session when the
+  // document no longer matches it.
+  expected: z.array(transferQtySchema).min(1).max(MAX_SESSION_LINES),
+  lines: z
+    .array(transferQtySchema.extend({ clientLineId: z.string().min(1).max(64) }))
+    .min(1, 'Minimal 1 item')
+    .max(MAX_SESSION_LINES),
+})
+
+export type TransferSessionInput = z.infer<typeof transferSessionInputSchema>
+
+export const transferPushInputSchema = z.object({
+  deviceId: z.string().trim().min(1).max(64),
+  sessions: z.array(transferSessionInputSchema).min(1).max(MAX_PUSH_SESSIONS),
+  credentials: z.array(credentialFingerprintSchema).max(500).default([]),
+})
+
+export type TransferPushInput = z.infer<typeof transferPushInputSchema>
+
 export const syncLineResultSchema = z.object({
   clientLineId: z.string(),
-  purchaseItemId: bigintString,
+  // A PO line id (digits), or for a transfer the local key `<transferId>:<itemMasterId>`.
+  purchaseItemId: z.string(),
   orderedQty: z.number(),
   previousQty: z.number(),
   sessionQty: z.number(),
@@ -274,6 +338,10 @@ export const syncSessionResultSchema = z.object({
       'SERVER_ERROR',
       'UNAUTHORIZED',
       'LOCATION_FORBIDDEN',
+      'TRANSFER_NOT_FOUND',
+      'TRANSFER_CLOSED',
+      'TRANSFER_CHANGED',
+      'TRANSFER_BLOCKED',
     ])
     .optional(),
   message: z.string().nullish(),

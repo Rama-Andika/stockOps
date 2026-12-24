@@ -4,6 +4,7 @@ import { formatQty } from '~/core/format'
 import { ConfirmButton } from '~/ui/confirm-button'
 import { Button, inputClass } from '~/ui/primitives'
 export function LineEditSheet({
+  isTransfer = false,
   line,
   itemName,
   purchaseUnit,
@@ -13,6 +14,7 @@ export function LineEditSheet({
   onRemove,
   onClose,
 }: {
+  isTransfer?: boolean
   line: LocalSessionItem
   itemName: string
   purchaseUnit: string
@@ -96,7 +98,7 @@ export function LineEditSheet({
           <Button
             variant="secondary"
             className="px-5! py-3! text-xl"
-            aria-label="Kurangi qty satu satuan PO"
+            aria-label={isTransfer ? 'Kurangi qty satu satuan' : 'Kurangi qty satu satuan PO'}
             onClick={() => step(-1)}
           >
             −1
@@ -121,7 +123,7 @@ export function LineEditSheet({
           <Button
             variant="secondary"
             className="px-5! py-3! text-xl"
-            aria-label="Tambah qty satu satuan PO"
+            aria-label={isTransfer ? 'Tambah qty satu satuan' : 'Tambah qty satu satuan PO'}
             onClick={() => step(1)}
           >
             +1

@@ -12,7 +12,11 @@ import {
   skipSlashOnBackspace,
 } from '~/features/receiving/review/expired-date-field'
 import { ReviewSummary } from '~/features/receiving/review/review-summary'
+import { TransferDiffCard } from '~/features/receiving/review/transfer-diff-card'
 import { VendorDocCard } from '~/features/receiving/session/vendor-doc-card'
+import { useLive } from '~/data/use-live'
+import type { LocalItem } from '~/data/local-db'
+import { diffQuantities, notOnDocument, sumByItem } from '~/core/transfer/quantities'
 import { Button, Card, EmptyState, inputClass, Loading, Notice } from '~/ui/primitives'
 import { SESSION_STATUS } from '~/core/contracts/constants'
 import { isOwnedBy, ownerName } from '~/features/receiving/logic/session-owner'
@@ -78,6 +82,22 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [bulkText, setBulkText] = useState('')
   const [bulkError, setBulkError] = useState('')
+  const [note, setNote] = useState('')
+  // A transfer has no vendor paperwork and no expiry dates to fill in; it shows the differences
+  // against the document instead. The names are read here because an item that was not scanned
+  // at all is still listed as short.
+  const isTransfer = session?.kind === 'TRANSFER'
+  const documentRows = [...purchaseItemMap.values()]
+  // Counted items too: one the admin removed from the document still needs its name shown.
+  const documentItemIds = [...documentRows, ...lines].map((row) => row.itemMasterId)
+  const documentItems = useLive(
+    () =>
+      isTransfer
+        ? localRepo.getItemMasters(documentItemIds)
+        : Promise.resolve(new Map<string, LocalItem>()),
+    [isTransfer, documentItemIds.join()],
+    new Map<string, LocalItem>(),
+  )
 
   // The device or browser Back button closes this screen with no blur and without going through
   // `saveDraftAndLeave`, so whatever valid date is still unsaved is written on the way out.
@@ -101,8 +121,9 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
     if (session) {
       setInvoice(session.invoiceNumber)
       setDoNumber(session.doNumber)
+      setNote(session.transferNote ?? '')
     }
-  }, [session?.invoiceNumber, session?.doNumber])
+  }, [session?.invoiceNumber, session?.doNumber, session?.transferNote])
 
   if (!session) return <Loading label="Memuat sesi…" />
   // Same window as in the cockpit: the shell is about to redirect to /login, and refusing the
@@ -203,6 +224,7 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
       await localRepo.updateSessionDraft(session.sessionId, {
         invoiceNumber: invoice.trim(),
         doNumber: doNumber.trim(),
+        ...(isTransfer ? { transferNote: note } : {}),
       })
     } catch {
       // Staying put is the point: the numbers are still on screen, so they can be written down
@@ -265,8 +287,8 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
   }
 
   const handleSend = async () => {
-    const invoiceMissing = !invoice.trim()
-    const doMissing = !doNumber.trim()
+    const invoiceMissing = !isTransfer && !invoice.trim()
+    const doMissing = !isTransfer && !doNumber.trim()
     // Both flags are set on every attempt, not only when something is missing, so a field that
     // was filled in since the last attempt stops being red.
     setInvoiceError(invoiceMissing)
@@ -280,6 +302,17 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
       // so leaving the operator here is a soft dead end.
       toast('danger', 'Belum ada item yang discan.')
       void saveDraftAndLeave('scan')
+      return
+    }
+    // The admin removed an item after it was counted. An empty map means the whole document is
+    // gone from the device, which `finalizeSession` reports itself.
+    if (
+      isTransfer &&
+      purchaseItemMap.size > 0 &&
+      lines.some((line) => !purchaseItemMap.has(line.purchaseItemId))
+    ) {
+      toast('danger', 'Ada item yang sudah tidak ada di dokumen. Hapus dulu.')
+      void saveDraftAndLeave('items')
       return
     }
     // A date still sitting in the bulk field was never applied; sending now would drop it without
@@ -314,6 +347,7 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
         invoiceNumber: invoice.trim(),
         doNumber: doNumber.trim(),
         receiveDate: session.receiveDate || toLocalDateTime(new Date()),
+        transferNote: note,
       })
       const result = await sync()
       if (result.ok) {
@@ -359,25 +393,41 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
           ordered={purchaseProgress?.orderedTotal ?? 0}
           serverReceived={purchaseProgress?.serverReceivedTotal ?? 0}
           localPending={purchaseProgress?.localPendingTotal ?? 0}
-          overItemCount={excessByPurchaseItem.size}
+          // The callout speaks of admin approval, which a transfer does not have.
+          overItemCount={isTransfer ? 0 : excessByPurchaseItem.size}
         />
 
         <div className="mt-3">
-          <VendorDocCard
-            invoice={invoice}
-            doNumber={doNumber}
-            editable
-            invoiceError={invoiceError}
-            doNumberError={doNumberError}
-            onInvoiceChange={(value) => {
-              setInvoice(value)
-              setInvoiceError(false)
-            }}
-            onDoNumberChange={(value) => {
-              setDoNumber(value)
-              setDoNumberError(false)
-            }}
-          />
+          {isTransfer ? (
+            <TransferDiffCard
+              diffs={diffQuantities(sumByItem(documentRows), sumByItem(lines))}
+              removedItemIds={notOnDocument(sumByItem(documentRows), sumByItem(lines))}
+              itemName={(id) => documentItems.get(id)?.name ?? id}
+              unitName={(id) => {
+                const uomId = documentRows.find((row) => row.itemMasterId === id)?.uomId ?? ''
+                return unitMap.get(uomId) ?? uomId
+              }}
+              fromName={session.vendorName ?? '-'}
+              note={note}
+              onNoteChange={setNote}
+            />
+          ) : (
+            <VendorDocCard
+              invoice={invoice}
+              doNumber={doNumber}
+              editable
+              invoiceError={invoiceError}
+              doNumberError={doNumberError}
+              onInvoiceChange={(value) => {
+                setInvoice(value)
+                setInvoiceError(false)
+              }}
+              onDoNumberChange={(value) => {
+                setDoNumber(value)
+                setDoNumberError(false)
+              }}
+            />
+          )}
         </div>
 
         <div className="mt-3">
@@ -400,7 +450,7 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
               ) : null
             }
           >
-            {lines.length > 0 ? (
+            {lines.length > 0 && !isTransfer ? (
               <div className="mb-3 rounded-lg border border-line-soft p-3">
                 <label htmlFor="ed-bulk" className="mb-1 block text-sm font-semibold text-fg-muted">
                   Tanggal kedaluwarsa untuk semua baris yang masih kosong
@@ -446,12 +496,15 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
                     <p className="text-sm tabular-nums text-fg-subtle">
                       {formatQty(line.qty)} {purchaseUnit}
                       {purchaseItem
-                        ? ` · dipesan ${formatQty(purchaseItem.qty)} ${unitMap.get(purchaseItem.uomId) ?? ''}`
-                        : ' · item tidak ada di PO ini'}
+                        ? ` · ${isTransfer ? 'dikirim' : 'dipesan'} ${formatQty(purchaseItem.qty)} ${unitMap.get(purchaseItem.uomId) ?? ''}`
+                        : isTransfer
+                          ? ' · item tidak ada di dokumen ini'
+                          : ' · item tidak ada di PO ini'}
                     </p>
                     {excess > 0 ? (
                       <p className="text-sm font-semibold tabular-nums text-warn-text">
-                        Lebih {formatQty(excess)} {purchaseUnit} dari pesanan
+                        Lebih {formatQty(excess)} {purchaseUnit} dari{' '}
+                        {isTransfer ? 'yang dikirim' : 'pesanan'}
                       </p>
                     ) : null}
                     {/* A plain line, like the over-receive one above it, not a Badge: the recap rows
@@ -460,31 +513,33 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
                         field's comment in local-db.ts. */}
                     {line.pickedManually ? (
                       <p className="text-sm font-semibold text-fg-muted">
-                        Sebagian/seluruhnya dipilih manual dari daftar PO — tidak diverifikasi
-                        barcode.
+                        Sebagian/seluruhnya dipilih manual dari daftar{' '}
+                        {isTransfer ? 'dokumen' : 'PO'} — tidak diverifikasi barcode.
                       </p>
                     ) : null}
-                    <ExpiredDateField
-                      id={expiredDateFieldId(line.lineId)}
-                      itemName={item?.name ?? line.itemMasterId}
-                      text={texts[line.lineId] ?? formatExpiredDate(line.expiredDate)}
-                      error={errors[line.lineId]}
-                      min={today}
-                      max={latestExpiredDateIso(today)}
-                      onTextChange={(raw) => typeDate(line.lineId, raw)}
-                      onBlur={() => {
-                        const typed = texts[line.lineId]
-                        if (typed === undefined) return
-                        commitDate(line.lineId, typed).catch(() =>
-                          toast('danger', 'Tanggal gagal disimpan. Coba lagi.'),
-                        )
-                      }}
-                      onPick={(iso) => {
-                        pickDate(line.lineId, iso).catch(() =>
-                          toast('danger', 'Tanggal gagal disimpan. Coba lagi.'),
-                        )
-                      }}
-                    />
+                    {isTransfer ? null : (
+                      <ExpiredDateField
+                        id={expiredDateFieldId(line.lineId)}
+                        itemName={item?.name ?? line.itemMasterId}
+                        text={texts[line.lineId] ?? formatExpiredDate(line.expiredDate)}
+                        error={errors[line.lineId]}
+                        min={today}
+                        max={latestExpiredDateIso(today)}
+                        onTextChange={(raw) => typeDate(line.lineId, raw)}
+                        onBlur={() => {
+                          const typed = texts[line.lineId]
+                          if (typed === undefined) return
+                          commitDate(line.lineId, typed).catch(() =>
+                            toast('danger', 'Tanggal gagal disimpan. Coba lagi.'),
+                          )
+                        }}
+                        onPick={(iso) => {
+                          pickDate(line.lineId, iso).catch(() =>
+                            toast('danger', 'Tanggal gagal disimpan. Coba lagi.'),
+                          )
+                        }}
+                      />
+                    )}
                   </li>
                 )
               })}

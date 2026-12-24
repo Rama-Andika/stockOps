@@ -1,6 +1,6 @@
 import { loginOnlineFn, checkCredentialsFn } from '~/server/functions/auth'
 import { pullDataFn } from '~/server/functions/data'
-import { syncPushFn } from '~/server/functions/sync'
+import { syncPushFn, transferPushFn } from '~/server/functions/sync'
 import type {
   CheckCredentialsResult,
   CredentialFingerprint,
@@ -9,6 +9,7 @@ import type {
   PullResult,
   PushInput,
   PushResult,
+  TransferPushInput,
 } from '~/core/contracts/schemas'
 
 /**
@@ -28,6 +29,7 @@ export interface SyncTransport {
     after?: string
   }): Promise<PullResult>
   push(input: PushInput): Promise<PushResult>
+  pushTransfers(input: TransferPushInput): Promise<PushResult>
 }
 
 export const serverTransport: SyncTransport = {
@@ -35,4 +37,5 @@ export const serverTransport: SyncTransport = {
   checkCredentials: (input) => checkCredentialsFn({ data: input }),
   pull: (input) => pullDataFn({ data: input }),
   push: (input) => syncPushFn({ data: input }),
+  pushTransfers: (input) => transferPushFn({ data: input }),
 }

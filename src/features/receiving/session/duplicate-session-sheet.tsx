@@ -124,7 +124,7 @@ export function DuplicateSessionSheet({
         className="relative rounded-t-2xl border-t border-line bg-sheet p-4 pb-[env(safe-area-inset-bottom)] focus:outline-none"
       >
         <h2 id="duplicate-session-title" className="text-lg font-bold text-fg">
-          Sesi untuk PO ini sudah ada
+          Sesi untuk dokumen ini sudah ada
         </h2>
         <p className="mt-1 text-base text-fg-soft">
           Kamu masih punya sesi berjalan untuk {purchaseLabel}. Lanjutkan sesi itu supaya barang

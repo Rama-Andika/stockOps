@@ -9,8 +9,14 @@ import {
   assertAuthorizedDevice,
   findAuthorizedUserIds,
 } from '~/server/services/auth-service'
+import {
+  isStockComplete,
+  readTransferItems,
+  readTransitRows,
+} from '~/server/services/transfer-stock'
 import { normalizeLocationIds } from '~/core/access/location-ids'
-import { PULLABLE_PURCHASE_STATUS } from '~/core/contracts/constants'
+import { RETURN_MARKER } from '~/core/transfer/note'
+import { PULLABLE_PURCHASE_STATUS, TRANSFER_STATUS_IN_TRANSIT } from '~/core/contracts/constants'
 import type { PullCell, PullInput, PullKind, PullResult } from '~/core/contracts/schemas'
 
 const RECEIVED_AGGREGATE_CACHE_KEY = 'receivedAggregate'
@@ -24,10 +30,13 @@ export interface PullScope {
   locationIds: readonly string[]
 }
 
-/** `p.location_id IN (...)` for the PO queries. Callers return early when the list is empty. */
-function inLocations(scope: PullScope) {
+/**
+ * `<column> IN (...)` over the scope. Callers return early when the list is empty. `column` is always
+ * a literal written in this file, never input, which is why it may go in as raw SQL.
+ */
+function inLocations(scope: PullScope, column = 'p.location_id') {
   const ids = scope.locationIds.map((id) => sql`${BigInt(id)}`)
-  return sql`p.location_id IN (${sql.join(ids, sql`, `)})`
+  return sql`${sql.raw(column)} IN (${sql.join(ids, sql`, `)})`
 }
 
 /**
@@ -167,21 +176,93 @@ async function loadPurchaseItems(db: Database, page: Page, scope: PullScope): Pr
   return { rows, total }
 }
 
+/**
+ * Active items, plus inactive ones that are on their way in a transfer: those goods have already
+ * been sent, so the operator must be able to scan them.
+ */
+function pullableItem() {
+  return sql`(is_active = 1 OR item_master_id IN (
+    SELECT ti.item_master_id
+    FROM pos_transfer_item ti
+    JOIN pos_transfer t ON t.transfer_id = ti.transfer_id
+    WHERE t.status = ${TRANSFER_STATUS_IN_TRANSIT}
+  ))`
+}
+
 async function loadItems(db: Database, page: Page): Promise<Chunk> {
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT item_master_id, code, barcode, barcode_2, barcode_3, name,
              uom_stock_id, uom_purchase_id
       FROM pos_item_master
-      WHERE is_active = 1${afterClause('item_master_id', page)}
+      WHERE ${pullableItem()}${afterClause('item_master_id', page)}
       ORDER BY item_master_id
       LIMIT ${page.limit} OFFSET ${page.offset}
     `),
   )
   const total =
     page.after === null
-      ? await count(db, sql`SELECT COUNT(*) AS total FROM pos_item_master WHERE is_active = 1`)
+      ? await count(db, sql`SELECT COUNT(*) AS total FROM pos_item_master WHERE ${pullableItem()}`)
       : 0
+  return { rows, total }
+}
+
+/** A return is left out: receiving it short would only create a return of the return. */
+const receivableTransfer = (scope: PullScope) => sql`
+  t.status = ${TRANSFER_STATUS_IN_TRANSIT} AND ${inLocations(scope, 't.to_location_id')}
+  AND COALESCE(t.note, '') NOT LIKE ${`%${RETURN_MARKER}%`}
+`
+
+async function loadTransfers(db: Database, page: Page, scope: PullScope): Promise<Chunk> {
+  if (scope.locationIds.length === 0) return { rows: [], total: 0 }
+  const where = receivableTransfer(scope)
+  const rows = rowsOf<Row>(
+    await db.execute(sql`
+      SELECT t.transfer_id, t.number, t.date AS transfer_date, t.to_location_id,
+             COALESCE(l.name, '') AS from_location_name
+      FROM pos_transfer t
+      LEFT JOIN pos_location l ON l.location_id = t.from_location_id
+      WHERE ${where}${afterClause('t.transfer_id', page)}
+      ORDER BY t.transfer_id
+      LIMIT ${page.limit} OFFSET ${page.offset}
+    `),
+  )
+  const total =
+    page.after === null
+      ? await count(db, sql`SELECT COUNT(*) AS total FROM pos_transfer t WHERE ${where}`)
+      : 0
+
+  // One read for the lines and one for the transit stock of the whole chunk.
+  const ids = rows.map((row) => str(row.transfer_id))
+  const items = await readTransferItems(db, ids)
+  const transit = await readTransitRows(db, ids)
+  for (const row of rows) {
+    const id = str(row.transfer_id)
+    row.locked = !isStockComplete(
+      items.filter((item) => item.transferId === id),
+      transit.filter((stock) => stock.transferId === id),
+    )
+  }
+  return { rows, total }
+}
+
+async function loadTransferItems(db: Database, page: Page, scope: PullScope): Promise<Chunk> {
+  if (scope.locationIds.length === 0) return { rows: [], total: 0 }
+  const from = sql`
+    FROM pos_transfer_item ti
+    JOIN pos_transfer t ON t.transfer_id = ti.transfer_id
+    LEFT JOIN pos_item_master i ON i.item_master_id = ti.item_master_id
+    WHERE ${receivableTransfer(scope)}
+  `
+  const rows = rowsOf<Row>(
+    await db.execute(sql`
+      SELECT ti.transfer_item_id, ti.transfer_id, ti.item_master_id, ti.qty, i.uom_stock_id
+      ${from}${afterClause('ti.transfer_item_id', page)}
+      ORDER BY ti.transfer_item_id
+      LIMIT ${page.limit} OFFSET ${page.offset}
+    `),
+  )
+  const total = page.after === null ? await count(db, sql`SELECT COUNT(*) AS total ${from}`) : 0
   return { rows, total }
 }
 
@@ -309,6 +390,23 @@ function mapRow(kind: PullKind, row: Row): Record<string, PullCell> {
       }
     case 'locations':
       return { locationId: str(row.locationId), name: str(row.name) }
+    case 'transfers':
+      return {
+        transferId: str(row.transfer_id),
+        number: nullableStr(row.number),
+        transferDate: nullableStr(row.transfer_date),
+        locationId: str(row.to_location_id),
+        fromLocationName: str(row.from_location_name),
+        locked: row.locked === true,
+      }
+    case 'transferItems':
+      return {
+        transferItemId: str(row.transfer_item_id),
+        transferId: str(row.transfer_id),
+        itemMasterId: str(row.item_master_id),
+        qty: str(row.qty ?? '0'),
+        uomId: str(row.uom_stock_id),
+      }
     default:
       return row as Record<string, PullCell>
   }
@@ -322,6 +420,8 @@ const LOADERS: Record<PullKind, (db: Database, page: Page, scope: PullScope) => 
   vendors: loadVendors,
   vendorItems: loadVendorItems,
   locations: loadLocations,
+  transfers: loadTransfers,
+  transferItems: loadTransferItems,
 }
 
 /** The field of a mapped row that is the paging key (the same column the query orders by). */
@@ -333,6 +433,8 @@ const KEY_FIELD: Record<PullKind, string> = {
   vendors: 'vendorId',
   vendorItems: 'vendorItemId',
   locations: 'locationId',
+  transfers: 'transferId',
+  transferItems: 'transferItemId',
 }
 
 /**
@@ -398,7 +500,12 @@ export async function pullChunk(
 }
 
 /** The kinds whose rows depend on the caller's locations. Every other kind is plain master data. */
-const SCOPED_KINDS: readonly PullKind[] = ['purchases', 'purchaseItems']
+const SCOPED_KINDS: readonly PullKind[] = [
+  'purchases',
+  'purchaseItems',
+  'transfers',
+  'transferItems',
+]
 
 /**
  * The locations a pull may send: the union of what every STILL-VALID cached user of the device may

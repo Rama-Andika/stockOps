@@ -26,7 +26,10 @@ import { toLocalDateTime } from '~/core/receiving/receive-date'
 import { normalizeLocationIds, sameLocationIds } from '~/core/access/location-ids'
 import {
   ACCESS_RETRY_BACKOFF_MS,
+  BACKOFF_CODES,
   LOCATION_FORBIDDEN_CODE,
+  TRANSFER_STATUS_APPROVED,
+  TRANSFER_STATUS_IN_TRANSIT,
   PURCHASE_COVERAGE_META_KEY,
   PURCHASES_PULLED_AT_META_KEY,
   PURCHASES_STALE_META_KEY,
@@ -37,6 +40,7 @@ import {
 import type { DiagEntryInput } from '~/core/contracts/diag-events'
 import type { CredentialFingerprint } from '~/core/contracts/schemas'
 import { dec2 } from '~/core/money/num'
+import { notOnDocument, sumByItem } from '~/core/transfer/quantities'
 import { progressOf } from '~/core/receiving/over-receive'
 import type { ProgressStatus } from '~/core/contracts/constants'
 
@@ -49,6 +53,8 @@ function isOpenSession(session: LocalSession): boolean {
 }
 
 export interface PurchaseRowInput {
+  kind?: LocalPurchase['kind']
+  locked?: boolean
   purchaseId: string
   number: string | null
   status: string | null
@@ -389,10 +395,14 @@ export class LocalRepository {
     })
   }
 
+  /** Counts for the settings screen. Transfers share the PO tables and are not counted as POs. */
   async masterCounts(): Promise<Record<string, number>> {
+    const transferIds = await this.db.purchases
+      .filter((row) => row.kind === 'TRANSFER')
+      .primaryKeys()
     const [purchases, purchaseItems, items, units, vendors, vendorItems] = await Promise.all([
-      this.db.purchases.count(),
-      this.db.purchaseItems.count(),
+      this.db.purchases.filter((row) => row.kind !== 'TRANSFER').count(),
+      this.db.purchaseItems.where('purchaseId').noneOf(transferIds).count(),
       this.db.items.count(),
       this.db.units.count(),
       this.db.vendors.count(),
@@ -446,7 +456,11 @@ export class LocalRepository {
       this.db.sessions.toArray(),
     ])
     const allowed = await this.getUserLocationIds(userId)
-    const visible = purchases.filter((purchase) => allowed.has(purchase.locationId))
+    const visible = purchases.filter(
+      (purchase) =>
+        allowed.has(purchase.locationId) &&
+        (purchase.kind !== 'TRANSFER' || purchase.status === TRANSFER_STATUS_IN_TRANSIT),
+    )
 
     const ordered = new Map<string, number>()
     const serverReceived = new Map<string, number>()
@@ -556,8 +570,9 @@ export class LocalRepository {
       this.getUserLocationIds(userId),
     ])
     const found = purchases
+      // Purchase orders only: "this item belongs to another document" is never said about transfers.
       .filter((purchase): purchase is LocalPurchase =>
-        Boolean(purchase && allowed.has(purchase.locationId)),
+        Boolean(purchase && purchase.kind !== 'TRANSFER' && allowed.has(purchase.locationId)),
       )
       // `purchDate` is stored as 'YYYY-MM-DD HH:mm:ss', so plain string order is date order.
       .sort((a, b) => (b.purchDate ?? '').localeCompare(a.purchDate ?? ''))
@@ -632,6 +647,7 @@ export class LocalRepository {
   }): Promise<LocalSession> {
     const purchase = await this.getPurchase(input.purchaseId)
     const session: LocalSession = {
+      ...(purchase?.kind ? { kind: purchase.kind } : {}),
       sessionId: newUuid(),
       purchaseId: input.purchaseId,
       purchaseNumber: purchase?.number ?? null,
@@ -684,6 +700,22 @@ export class LocalRepository {
   async runningSessions(): Promise<LocalSession[]> {
     const running = await this.db.sessions.where('status').equals(SESSION_STATUS.RUNNING).toArray()
     return running.sort((a, b) => b.sequence - a.sequence)
+  }
+
+  /**
+   * Transfers counted on this device and not yet delivered to the server: transfer id → session id.
+   * A second session on one of them could only be refused.
+   */
+  async transfersInFlight(): Promise<Map<string, string>> {
+    const sessions = await this.db.sessions
+      .where('status')
+      .anyOf(SESSION_STATUS.PENDING, SESSION_STATUS.SYNCING, SESSION_STATUS.FAILED)
+      .toArray()
+    return new Map(
+      sessions
+        .filter((session) => session.kind === 'TRANSFER')
+        .map((session) => [session.purchaseId, session.sessionId]),
+    )
   }
 
   /**
@@ -870,7 +902,9 @@ export class LocalRepository {
 
   async updateSessionDraft(
     sessionId: string,
-    patch: Partial<Pick<LocalSession, 'invoiceNumber' | 'doNumber' | 'receiveDate'>>,
+    patch: Partial<
+      Pick<LocalSession, 'invoiceNumber' | 'doNumber' | 'receiveDate' | 'transferNote'>
+    >,
   ): Promise<void> {
     const session = await this.db.sessions.get(sessionId)
     if (!session) return
@@ -884,13 +918,37 @@ export class LocalRepository {
    */
   async finalizeSession(
     sessionId: string,
-    input: { invoiceNumber: string; doNumber: string; receiveDate: string },
+    input: { invoiceNumber: string; doNumber: string; receiveDate: string; transferNote?: string },
   ): Promise<LocalSession | undefined> {
-    return this.db.transaction('rw', [this.db.sessions, this.db.sessionItems], async () => {
+    const tables = [this.db.sessions, this.db.sessionItems, this.db.purchaseItems]
+    return this.db.transaction('rw', tables, async () => {
       const session = await this.db.sessions.get(sessionId)
       if (!session) return undefined
+      let transfer: Pick<LocalSession, 'expected' | 'transferNote'> = {}
+      if (session.kind === 'TRANSFER') {
+        const sent = await this.db.purchaseItems
+          .where('purchaseId')
+          .equals(session.purchaseId)
+          .toArray()
+        // Gone from the device: received elsewhere or cancelled. Keep the session RUNNING.
+        if (sent.length === 0) {
+          throw new Error('Dokumen transfer ini sudah tidak ada di perangkat. Unduh ulang data.')
+        }
+        // The server would refuse this every time, and the difference screen cannot list it.
+        const counted = await this.db.sessionItems.where('sessionId').equals(sessionId).toArray()
+        if (notOnDocument(sumByItem(sent), sumByItem(counted)).length > 0) {
+          throw new Error(
+            'Ada barang yang sudah tidak ada di dokumen. Hapus barisnya di tab Item, lalu kirim lagi.',
+          )
+        }
+        transfer = {
+          expected: sent.map((row) => ({ itemMasterId: row.itemMasterId, qty: Number(row.qty) })),
+          transferNote: input.transferNote?.trim() ?? '',
+        }
+      }
       const updated: LocalSession = {
         ...session,
+        ...transfer,
         invoiceNumber: input.invoiceNumber.trim(),
         doNumber: input.doNumber.trim(),
         receiveDate: input.receiveDate,
@@ -917,11 +975,11 @@ export class LocalRepository {
 
   /**
    * The outbox: sessions waiting to be pushed, oldest first by `sequence`, except sessions the
-   * server refused for location access (`LOCATION_FORBIDDEN`), which always go last.
+   * server refused until an admin acts (`BACKOFF_CODES`), which always go last.
    *
-   * When `respectAccessBackoff` is true (automatic syncs), sessions refused for location access
-   * within `ACCESS_RETRY_BACKOFF_MS` are skipped so they wait out their pause; manual syncs omit
-   * the option and try everything.
+   * When `respectAccessBackoff` is true (automatic syncs), such sessions refused within
+   * `ACCESS_RETRY_BACKOFF_MS` are skipped so they wait out their pause; manual syncs omit the
+   * option and try everything.
    *
    * SYNCING is deliberately absent. Sync runs never overlap, so anything still marked SYNCING
    * is a leftover from a crashed run; `resetStaleSyncingSessions` returns those to PENDING at
@@ -934,11 +992,12 @@ export class LocalRepository {
     const failed = await this.db.sessions.where('status').equals(SESSION_STATUS.FAILED).toArray()
     const now = options.now ?? Date.now()
     const waiting = (session: LocalSession): boolean => {
-      if (session.failureCode !== LOCATION_FORBIDDEN_CODE || !session.accessDeniedAt) return false
+      if (!BACKOFF_CODES.includes(session.failureCode ?? '') || !session.accessDeniedAt)
+        return false
       return now - Date.parse(session.accessDeniedAt) < ACCESS_RETRY_BACKOFF_MS
     }
     const refused = (session: LocalSession): number =>
-      session.failureCode === LOCATION_FORBIDDEN_CODE ? 1 : 0
+      BACKOFF_CODES.includes(session.failureCode ?? '') ? 1 : 0
     return (
       [...pending, ...failed]
         .filter((session) => !(options.respectAccessBackoff && waiting(session)))
@@ -1028,10 +1087,14 @@ export class LocalRepository {
   ): Promise<void> {
     await this.db.transaction(
       'rw',
-      [this.db.sessions, this.db.sessionItems, this.db.purchaseItems],
+      [this.db.sessions, this.db.sessionItems, this.db.purchaseItems, this.db.purchases],
       async () => {
         const session = await this.db.sessions.get(sessionId)
         if (!session || session.status === SESSION_STATUS.SYNCED) return
+        // A received transfer is finished: it leaves the list without waiting for a download.
+        if (session.kind === 'TRANSFER') {
+          await this.db.purchases.update(session.purchaseId, { status: TRANSFER_STATUS_APPROVED })
+        }
 
         await this.db.sessions.put({
           ...session,
@@ -1113,7 +1176,27 @@ export class LocalRepository {
         status: SESSION_STATUS.FAILED,
         lastError: error,
         failureCode: code ?? null,
-        accessDeniedAt: code === LOCATION_FORBIDDEN_CODE ? nowIso() : undefined,
+        accessDeniedAt: BACKOFF_CODES.includes(code ?? '') ? nowIso() : undefined,
+        updatedAt: nowIso(),
+      })
+    })
+  }
+
+  /**
+   * The server saw that the document changed after the operator counted it. The session goes back to
+   * RUNNING with every scanned line, so the operator can check them against the new document.
+   */
+  async reopenSession(sessionId: string, message: string, code: string): Promise<void> {
+    await this.db.transaction('rw', this.db.sessions, async () => {
+      const session = await this.db.sessions.get(sessionId)
+      if (!session || session.status === SESSION_STATUS.SYNCED) return
+      await this.db.sessions.put({
+        ...session,
+        status: SESSION_STATUS.RUNNING,
+        finalizedAt: null,
+        expected: undefined,
+        lastError: message,
+        failureCode: code,
         updatedAt: nowIso(),
       })
     })

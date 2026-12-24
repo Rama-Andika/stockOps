@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { localRepo } from '~/data/local-repo'
 import { useLive } from '~/data/use-live'
@@ -6,9 +6,20 @@ import { useAppStore } from '~/app/store/app-store'
 import { toast } from '~/platform/toast'
 import { SendStatusStrip } from '~/features/sync/send-status-strip'
 import { SessionGroupList } from '~/features/receiving/session/session-group-list'
-import { Card, EmptyState, Loading } from '~/ui/primitives'
+import { Card, ChoiceRow, EmptyState, Loading } from '~/ui/primitives'
 import { SESSION_STATUS } from '~/core/contracts/constants'
 import { isOwnedBy } from '~/features/receiving/logic/session-owner'
+
+type KindFilter = 'ALL' | 'PO' | 'TRANSFER'
+
+const KIND_FILTERS: ReadonlyArray<{ id: KindFilter; label: string }> = [
+  { id: 'ALL', label: 'Semua' },
+  { id: 'PO', label: 'PO' },
+  { id: 'TRANSFER', label: 'Transfer' },
+]
+
+/** Outlives the screen, so coming back from a session keeps the chosen kind. */
+let rememberedKind: KindFilter = 'ALL'
 
 /**
  * One surface for sending: what is still on the device, what the server refused, and every
@@ -75,6 +86,21 @@ export function SessionList() {
     return newest
   }, [sessions])
 
+  const [kind, setKind] = useState<KindFilter>(rememberedKind)
+  const selectKind = (next: KindFilter) => {
+    rememberedKind = next
+    setKind(next)
+  }
+  // Narrows the rows only. Every warning and count above the list keeps covering all documents,
+  // so choosing one kind cannot hide that the other still has something unsent.
+  const shown = useMemo(
+    () =>
+      kind === 'ALL'
+        ? sessions
+        : sessions.filter((session) => (session.kind === 'TRANSFER') === (kind === 'TRANSFER')),
+    [sessions, kind],
+  )
+
   const handleSend = async () => {
     const result = await sync()
     toast(result.ok ? 'success' : online ? 'danger' : 'warn', result.message)
@@ -121,16 +147,31 @@ export function SessionList() {
         </p>
       ) : null}
 
+      {sessions.length > 0 ? (
+        <ChoiceRow
+          label="Jenis dokumen"
+          options={KIND_FILTERS}
+          value={kind}
+          onChange={selectKind}
+        />
+      ) : null}
+
       {sessions.length === 0 ? (
         <Card>
           <EmptyState>
-            Belum ada dokumen penerimaan. Silakan buat dokumen baru dari daftar PO.
+            Belum ada dokumen penerimaan. Mulai penerimaan baru lewat menu Dokumen.
+          </EmptyState>
+        </Card>
+      ) : shown.length === 0 ? (
+        <Card>
+          <EmptyState>
+            {kind === 'TRANSFER' ? 'Tidak ada dokumen transfer.' : 'Tidak ada dokumen PO.'}
           </EmptyState>
         </Card>
       ) : (
         // `user.userId`, not `user?.userId ?? null`: the guard above has already returned for a
         // missing user, and a null here would silently regroup every row as somebody else's.
-        <SessionGroupList sessions={sessions} itemCounts={itemCounts} currentUserId={user.userId} />
+        <SessionGroupList sessions={shown} itemCounts={itemCounts} currentUserId={user.userId} />
       )}
     </div>
   )

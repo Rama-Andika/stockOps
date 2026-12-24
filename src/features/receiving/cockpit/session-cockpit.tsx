@@ -23,8 +23,12 @@ import { ScanBar } from '~/features/receiving/cockpit/scan-bar'
 import { ScanHero, type ScanHeroState } from '~/features/receiving/cockpit/scan-hero'
 import { SessionContextStrip } from '~/features/receiving/cockpit/session-context-strip'
 import { SessionOwnerGate } from '~/features/receiving/session/session-owner-gate'
-import { Badge, Loading } from '~/ui/primitives'
-import { SESSION_STATUS, SESSION_STATUS_LABEL } from '~/core/contracts/constants'
+import { Badge, Loading, Notice } from '~/ui/primitives'
+import {
+  SESSION_STATUS,
+  SESSION_STATUS_LABEL,
+  TRANSFER_CHANGED_CODE,
+} from '~/core/contracts/constants'
 import { formatQty } from '~/core/format'
 import { buildPickerItems } from '~/features/receiving/logic/item-picker'
 import { canEditSession, isOwnedBy, ownerName } from '~/features/receiving/logic/session-owner'
@@ -181,6 +185,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
   // session already keys off it — scan bar, tab bar, qty sheet, the per-line button, the cancel
   // button — so a non-owner gets the read-only cockpit without any of them learning a new rule.
   const editable = canEdit
+  const isTransfer = session.kind === 'TRANSFER'
   const editingLine = editingLineId
     ? (lines.find((line) => line.lineId === editingLineId) ?? null)
     : null
@@ -195,6 +200,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
     sessionId: session.sessionId,
     purchaseId: session.purchaseId,
     currentUserId,
+    isTransfer,
     unitMap,
     scanRef,
     lastScanRef,
@@ -252,11 +258,14 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
             one AFTER is on the send-status row. */}
         <SessionContextStrip
           purchaseLabel={session.purchaseNumber ?? session.purchaseId}
-          vendorName={session.vendorName ?? '-'}
+          vendorName={
+            isTransfer ? `Dari ${session.vendorName ?? '-'}` : (session.vendorName ?? '-')
+          }
           itemCount={lines.length}
           ordered={purchaseProgress?.orderedTotal ?? 0}
           serverReceived={purchaseProgress?.serverReceivedTotal ?? 0}
           localPending={purchaseProgress?.localPendingTotal ?? 0}
+          documentGone={purchaseProgress?.items.size === 0}
         />
       </div>
 
@@ -278,8 +287,16 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
             />
           )}
 
+          {/* Only until the next scan: the scan loop has to fit the screen without scrolling. */}
+          {editable &&
+          session.failureCode === TRANSFER_CHANGED_CODE &&
+          heroState.kind === 'IDLE' ? (
+            <Notice tone="warn">{session.lastError}</Notice>
+          ) : null}
+
           {editable && tab === 'scan' ? (
             <ScanHero
+              isTransfer={isTransfer}
               state={heroState}
               onUndo={() => void handleUndo()}
               onDismiss={dismissHero}
@@ -291,6 +308,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
 
           {!editable || tab === 'items' ? (
             <SessionLineList
+              isTransfer={isTransfer}
               lines={lines}
               items={items}
               purchaseItemMap={purchaseItemMap}
@@ -336,6 +354,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
           {tab === 'scan' ? (
             <div className="px-3 py-2">
               <ScanBar
+                isTransfer={isTransfer}
                 scan={scan}
                 qty={qty}
                 qtyTouched={qtyTouched}
@@ -366,7 +385,10 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
             onChange={setTab}
             itemCount={lines.length}
             onReview={openReview}
-            docsComplete={Boolean(session.invoiceNumber.trim() && session.doNumber.trim())}
+            // A transfer has no vendor paperwork, so nothing can be missing.
+            docsComplete={
+              isTransfer || Boolean(session.invoiceNumber.trim() && session.doNumber.trim())
+            }
           />
         </div>
       ) : null}
@@ -376,6 +398,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
           have no way in — the same gate every other control that writes to the session uses. */}
       {editable && pickerOpen ? (
         <ItemPicker
+          isTransfer={isTransfer}
           purchaseLabel={session.purchaseNumber ?? session.purchaseId}
           items={pickerItems}
           onPick={handlePick}
@@ -386,14 +409,17 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
       {editable && editingLine && editingItem ? (
         <LineEditSheet
           key={editingLine.lineId}
+          isTransfer={isTransfer}
           line={editingLine}
           itemName={editingItem.name}
           purchaseUnit={unitMap.get(editingLine.uomPurchaseId) ?? editingLine.uomPurchaseId}
           stockUnit={unitMap.get(editingLine.uomId) ?? editingLine.uomId}
           orderedText={
             editingPurchaseItem
-              ? `Dipesan ${formatQty(editingPurchaseItem.qty)} ${unitMap.get(editingPurchaseItem.uomId) ?? ''}`
-              : 'Item tidak ditemukan pada PO'
+              ? `${isTransfer ? 'Dikirim' : 'Dipesan'} ${formatQty(editingPurchaseItem.qty)} ${unitMap.get(editingPurchaseItem.uomId) ?? ''}`
+              : isTransfer
+                ? 'Item tidak ditemukan pada dokumen'
+                : 'Item tidak ditemukan pada PO'
           }
           onQtyChange={(nextQty) => {
             localRepo.setLineQty(editingLine.lineId, nextQty).catch(() => {

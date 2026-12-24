@@ -7,10 +7,10 @@ import { useAppStore } from '~/app/store/app-store'
 import { toast } from '~/platform/toast'
 import { PO_CARD_HEIGHT } from '~/features/purchase-orders/row-heights'
 import { SegmentedProgress } from '~/ui/segmented-progress'
-import { Badge, Button, Card, EmptyState, inputClass } from '~/ui/primitives'
+import { Badge, Button, Card, ChoiceRow, EmptyState, inputClass } from '~/ui/primitives'
 import { VirtualList } from '~/ui/virtual/virtual-list'
 import { PROGRESS_LABEL, type ProgressStatus } from '~/core/contracts/constants'
-import { formatDate } from '~/core/format'
+import { formatDate, formatQty } from '~/core/format'
 import { splitByOwner } from '~/features/receiving/logic/session-owner'
 
 function toneFor(progress: ProgressStatus): 'neutral' | 'info' | 'success' | 'danger' {
@@ -30,6 +30,16 @@ const PO_FILTERS: ReadonlyArray<{ id: PoFilter; label: string }> = [
   { id: 'DONE', label: 'Selesai' },
 ]
 
+type DocumentTab = 'PO' | 'TRANSFER'
+
+const DOCUMENT_TABS: ReadonlyArray<{ id: DocumentTab; label: string }> = [
+  { id: 'PO', label: 'PO' },
+  { id: 'TRANSFER', label: 'Transfer' },
+]
+
+/** Outlives the screen, so coming back from a transfer lands on the transfer list again. */
+let rememberedTab: DocumentTab = 'PO'
+
 function matchesFilter(progress: ProgressStatus, filter: PoFilter): boolean {
   if (filter === 'ALL') return true
   if (filter === 'DONE') return progress === 'FULL' || progress === 'OVER'
@@ -39,6 +49,17 @@ function matchesFilter(progress: ProgressStatus, filter: PoFilter): boolean {
 export function PoList() {
   const [term, setTerm] = useState('')
   const [filter, setFilter] = useState<PoFilter>('ALL')
+  const [tab, setTab] = useState<DocumentTab>(rememberedTab)
+  const isTransfer = tab === 'TRANSFER'
+  const selectTab = (next: DocumentTab) => {
+    rememberedTab = next
+    setTab(next)
+  }
+  const inFlight = useLive(
+    () => (isTransfer ? localRepo.transfersInFlight() : Promise.resolve(new Map<string, string>())),
+    [isTransfer],
+    new Map<string, string>(),
+  )
   const user = useAppStore((state) => state.user)
   const summaries = useLive(
     () => localRepo.listPurchaseSummaries(user?.userId ?? null),
@@ -98,23 +119,30 @@ export function PoList() {
     toast(result.ok ? 'success' : 'danger', result.message)
   }
 
+  // POs and transfers share the local tables; each tab shows one kind.
+  const tabRows = useMemo(
+    () => summaries.filter((row) => (row.kind === 'TRANSFER') === isTransfer),
+    [summaries, isTransfer],
+  )
+
   const filtered = useMemo(() => {
     const needle = term.trim().toLowerCase()
-    const list = [...summaries].sort((a, b) => {
+    const list = [...tabRows].sort((a, b) => {
       const timeA = a.purchDate ? new Date(a.purchDate.replace(' ', 'T')).getTime() || 0 : 0
       const timeB = b.purchDate ? new Date(b.purchDate.replace(' ', 'T')).getTime() || 0 : 0
       if (timeB !== timeA) return timeB - timeA
       return (b.number ?? '').localeCompare(a.number ?? '')
     })
     return list.filter((row) => {
-      if (!matchesFilter(row.progress, filter)) return false
+      // A transfer is received in one go, so it has no progress to filter by.
+      if (!isTransfer && !matchesFilter(row.progress, filter)) return false
       if (!needle) return true
       return (
         (row.number ?? '').toLowerCase().includes(needle) ||
         row.vendorName.toLowerCase().includes(needle)
       )
     })
-  }, [summaries, term, filter])
+  }, [tabRows, term, filter, isTransfer])
 
   return (
     <div className="flex flex-col gap-3">
@@ -167,30 +195,39 @@ export function PoList() {
       ) : null}
 
       <Card>
+        <ChoiceRow
+          label="Jenis dokumen"
+          className="mb-2"
+          options={DOCUMENT_TABS}
+          value={tab}
+          onChange={selectTab}
+        />
         <input
           className={`${inputClass} w-full border-line-strong`}
-          aria-label="Cari PO"
-          placeholder="Cari nomor PO atau vendor…"
+          aria-label={isTransfer ? 'Cari transfer' : 'Cari PO'}
+          placeholder={isTransfer ? 'Cari nomor atau lokasi asal…' : 'Cari nomor PO atau vendor…'}
           value={term}
           onChange={(event) => setTerm(event.target.value)}
         />
-        <div role="group" aria-label="Saring menurut progres" className="mt-2 flex gap-1.5">
-          {PO_FILTERS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              aria-pressed={filter === option.id}
-              className={`touch-target flex-1 rounded-lg px-1 text-xs font-semibold transition sm:text-sm ${
-                filter === option.id
-                  ? 'bg-brand text-on-brand'
-                  : 'bg-control text-fg hover:bg-control-off'
-              }`}
-              onClick={() => setFilter(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
+        {isTransfer ? null : (
+          <div role="group" aria-label="Saring menurut progres" className="mt-2 flex gap-1.5">
+            {PO_FILTERS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={filter === option.id}
+                className={`touch-target flex-1 rounded-lg px-1 text-xs font-semibold transition sm:text-sm ${
+                  filter === option.id
+                    ? 'bg-brand text-on-brand'
+                    : 'bg-control text-fg hover:bg-control-off'
+                }`}
+                onClick={() => setFilter(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        )}
       </Card>
 
       {summaries.length === 0 && myLocationCount === 0 ? (
@@ -206,9 +243,13 @@ export function PoList() {
         </Card>
       ) : null}
 
-      {summaries.length === 0 && myLocationCount !== 0 ? (
+      {tabRows.length === 0 && myLocationCount !== 0 ? (
         <Card>
-          <EmptyState>Belum ada data PO di perangkat ini.</EmptyState>
+          <EmptyState>
+            {isTransfer
+              ? 'Tidak ada transfer yang menunggu diterima.'
+              : 'Belum ada data PO di perangkat ini.'}
+          </EmptyState>
           <Button
             className="w-full"
             disabled={!online || pullProgress.running}
@@ -224,9 +265,13 @@ export function PoList() {
         </Card>
       ) : null}
 
-      {summaries.length > 0 && filtered.length === 0 ? (
+      {tabRows.length > 0 && filtered.length === 0 ? (
         <Card>
-          <EmptyState>Tidak ada PO yang cocok dengan pencarian ini.</EmptyState>
+          <EmptyState>
+            {isTransfer
+              ? 'Tidak ada transfer yang cocok dengan pencarian ini.'
+              : 'Tidak ada PO yang cocok dengan pencarian ini.'}
+          </EmptyState>
         </Card>
       ) : null}
 
@@ -245,11 +290,11 @@ export function PoList() {
           they were — one mechanism, both behaviours. */}
       <VirtualList
         rows={filtered}
-        label="Daftar PO"
+        label={isTransfer ? 'Daftar transfer' : 'Daftar PO'}
         getKey={(row) => row.purchaseId}
         rowHeight={() => PO_CARD_HEIGHT}
         rowClassName="pb-3"
-        restoreKey={`pos:${filter}:${term.trim().toLowerCase()}`}
+        restoreKey={`pos:${tab}:${filter}:${term.trim().toLowerCase()}`}
         renderRow={(row) => (
           <Link
             to="/pos/$purchaseId"
@@ -260,9 +305,17 @@ export function PoList() {
               <p className="min-w-0 truncate text-lg leading-7 font-bold text-fg">
                 {row.number ?? row.purchaseId}
               </p>
-              <Badge tone={toneFor(row.progress)}>{PROGRESS_LABEL[row.progress]}</Badge>
+              {!isTransfer ? (
+                <Badge tone={toneFor(row.progress)}>{PROGRESS_LABEL[row.progress]}</Badge>
+              ) : row.locked ? (
+                <Badge tone="danger">Urus di ERP</Badge>
+              ) : inFlight.has(row.purchaseId) ? (
+                <Badge tone="info">Menunggu sinkron</Badge>
+              ) : null}
             </div>
-            <p className="truncate leading-6 text-fg-muted">{row.vendorName}</p>
+            <p className="truncate leading-6 text-fg-muted">
+              {isTransfer ? `Dari ${row.vendorName}` : row.vendorName}
+            </p>
             <p className="truncate text-sm leading-5 text-fg-subtle">
               {formatDate(row.purchDate)}
               {locationNameById.get(row.locationId)
@@ -270,12 +323,22 @@ export function PoList() {
                 : ''}
             </p>
 
+            {/* Same fixed height on both tabs: the card height is computed, not measured. */}
             <div className="mt-3 h-9 overflow-hidden">
-              <SegmentedProgress
-                ordered={row.orderedTotal}
-                serverReceived={row.serverReceivedTotal}
-                localPending={row.localPendingTotal}
-              />
+              {isTransfer ? (
+                <p className="truncate text-sm leading-5 font-semibold text-fg">
+                  Dikirim {formatQty(row.orderedTotal)}
+                  {row.localPendingTotal > 0
+                    ? ` · ${formatQty(row.localPendingTotal)} discan, belum terkirim`
+                    : ''}
+                </p>
+              ) : (
+                <SegmentedProgress
+                  ordered={row.orderedTotal}
+                  serverReceived={row.serverReceivedTotal}
+                  localPending={row.localPendingTotal}
+                />
+              )}
             </div>
           </Link>
         )}

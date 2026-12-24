@@ -19,7 +19,7 @@ export const Route = createRootRoute({
       { name: 'theme-color', content: '#e2e8f0' },
       {
         name: 'description',
-        content: 'Pencatatan penerimaan barang berbasis PO untuk PDT (offline-first)',
+        content: 'Pencatatan penerimaan barang dari PO dan transfer untuk PDT (offline-first)',
       },
       { title: 'StockOps — Penerimaan Barang' },
     ],

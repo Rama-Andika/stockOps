@@ -43,7 +43,7 @@ export const DIAG_EVENT = {
   PULL_FAILED: 'PULL_FAILED',
   /** The PO list was refreshed. */
   REFRESH_PO_RUN: 'REFRESH_PO_RUN',
-  /** The manual "Refresh PO" button failed. */
+  /** The manual "Refresh Dokumen" button failed. */
   REFRESH_PO_FAILED: 'REFRESH_PO_FAILED',
   /** The automatic refresh after a sync failed; `purchasesStale` is now raised. */
   REFRESH_PO_RETRY_PENDING: 'REFRESH_PO_RETRY_PENDING',

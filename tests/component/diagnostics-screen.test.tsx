@@ -133,7 +133,7 @@ describe('layar diagnostik', () => {
     expect(await screen.findByText('Belum terkirim')).toBeInTheDocument()
     expect(await screen.findByText('4')).toBeInTheDocument()
     expect(screen.getByText('PDT-WH-001')).toBeInTheDocument()
-    expect(screen.getByText(/Daftar PO belum disegarkan/)).toBeInTheDocument()
+    expect(screen.getByText(/Daftar dokumen belum disegarkan/)).toBeInTheDocument()
   })
 
   it('menampilkan entri log beserta level dan kode event-nya', async () => {

@@ -60,7 +60,7 @@ export function SyncStatus() {
           </span>
         ) : null}
         {stale ? (
-          <span className="text-sm text-fg-muted">Daftar PO mungkin belum diperbarui.</span>
+          <span className="text-sm text-fg-muted">Daftar dokumen mungkin belum diperbarui.</span>
         ) : null}
         {!online && pendingCount > 0 ? (
           <span className="flex items-center gap-1.5 text-sm text-fg-muted">

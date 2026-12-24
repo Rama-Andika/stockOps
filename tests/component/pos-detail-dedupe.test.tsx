@@ -241,7 +241,7 @@ describe('detail PO: duplikat ditahan lembar konfirmasi', () => {
     await tekanMulai()
 
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveTextContent('Sesi untuk PO ini sudah ada')
+    expect(dialog).toHaveTextContent('Sesi untuk dokumen ini sudah ada')
     expect(dialog).toHaveTextContent('PO10250001')
     expect(dialog).toHaveTextContent('3 item sudah discan')
     expect(createSession).not.toHaveBeenCalled()

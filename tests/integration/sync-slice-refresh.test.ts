@@ -79,10 +79,10 @@ describe('refresh PO setelah sync (replay)', () => {
 
     expect(result.ok).toBe(true) // the session itself was synced
     expect(result.message).toContain('1 sesi tersinkron')
-    expect(result.message).toContain('Daftar PO belum diperbarui')
+    expect(result.message).toContain('Daftar dokumen belum diperbarui')
     expect(await localRepo.getMeta(PURCHASES_STALE_META_KEY)).toBe('1')
     const logs = await localRepo.db.syncLog.toArray()
-    expect(logs.some((entry) => entry.message.includes('Refresh PO gagal'))).toBe(true)
+    expect(logs.some((entry) => entry.message.includes('Refresh dokumen gagal'))).toBe(true)
   })
 
   it('sync berikutnya mengulang refresh walau tidak ada sesi, lalu membersihkan penanda', async () => {
@@ -103,7 +103,7 @@ describe('refresh PO setelah sync (replay)', () => {
     const result = await createAppStore().getState().sync()
 
     expect(await localRepo.getMeta(PURCHASES_STALE_META_KEY)).toBe('1')
-    expect(result.message).toContain('Daftar PO belum diperbarui')
+    expect(result.message).toContain('Daftar dokumen belum diperbarui')
   })
 
   it('penanda sudah menyala SELAMA refresh berjalan dan dibersihkan setelah berhasil', async () => {
@@ -119,7 +119,7 @@ describe('refresh PO setelah sync (replay)', () => {
 
     expect(flagDuringRefresh).toBe('1')
     expect(await localRepo.getMeta(PURCHASES_STALE_META_KEY)).toBe('0')
-    expect(result.message).not.toContain('Daftar PO belum diperbarui')
+    expect(result.message).not.toContain('Daftar dokumen belum diperbarui')
   })
 
   it('setelah push gagal (outcome.error), refresh tidak diulang dan penanda tetap menyala', async () => {
@@ -231,7 +231,7 @@ describe('refreshPurchases({ skipIfFresh }) setelah login', () => {
     const result = await createAppStore().getState().refreshPurchases({ skipIfFresh: true })
 
     expect(refreshPurchases).not.toHaveBeenCalled()
-    expect(result).toEqual({ ok: true, message: 'Daftar PO sudah diperbarui.' })
+    expect(result).toEqual({ ok: true, message: 'Daftar dokumen sudah diperbarui.' })
   })
 
   it('tetap mengunduh bila daftar sudah lama', async () => {

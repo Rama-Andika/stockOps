@@ -10,7 +10,11 @@ import { toast } from '~/platform/toast'
 import { SegmentedProgress } from '~/ui/segmented-progress'
 import { Badge, Button, Card, EmptyState, Loading, Notice } from '~/ui/primitives'
 import { VirtualList } from '~/ui/virtual/virtual-list'
-import { PROGRESS_LABEL, type ProgressStatus } from '~/core/contracts/constants'
+import {
+  PROGRESS_LABEL,
+  TRANSFER_STATUS_IN_TRANSIT,
+  type ProgressStatus,
+} from '~/core/contracts/constants'
 import { formatDate } from '~/core/format'
 import {
   findRunningSessionForPurchase,
@@ -51,20 +55,44 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
   // because the two early returns below must not sit between a hook and its siblings.
   const runningSessions = useLive(() => localRepo.runningSessions(), [], [])
   const unitMap = useMemo(() => new Map(unitRows.map((row) => [row.uomId, row.unit])), [unitRows])
+  const kind = detail?.purchase?.kind
+  const inFlight = useLive(
+    () =>
+      kind === 'TRANSFER'
+        ? localRepo.transfersInFlight()
+        : Promise.resolve(new Map<string, string>()),
+    [kind],
+    new Map<string, string>(),
+  )
 
-  if (!detail) return <Loading label="Memuat detail PO…" />
+  if (!detail) return <Loading label="Memuat detail dokumen…" />
   if (!detail.purchase) {
     return (
-      <Card title="PO tidak ditemukan">
+      <Card title="Dokumen tidak ditemukan">
         <EmptyState>
-          PO ini tidak ada di data lokal, atau kamu tidak punya akses ke lokasinya. Unduh ulang data
-          saat online atau hubungi admin.
+          Dokumen ini tidak ada di data lokal, atau kamu tidak punya akses ke lokasinya. Unduh ulang
+          data saat online atau hubungi admin.
         </EmptyState>
       </Card>
     )
   }
 
+  const isTransfer = detail.purchase.kind === 'TRANSFER'
+  const inFlightSessionId = inFlight.get(purchaseId)
+  // Why a transfer cannot be started, or null. A PO has no such reasons.
+  let transferBlock: string | null = null
+  if (isTransfer && detail.purchase.status !== TRANSFER_STATUS_IN_TRANSIT) {
+    transferBlock = 'Transfer ini sudah diterima.'
+  } else if (isTransfer && detail.purchase.locked) {
+    transferBlock =
+      'Stok transit dokumen ini belum ada di ERP, jadi belum bisa diterima. Minta admin memeriksanya, lalu unduh ulang data.'
+  } else if (inFlightSessionId) {
+    transferBlock = 'Transfer ini sudah dihitung di perangkat ini dan menunggu terkirim.'
+  }
+
+  // A transfer may be received above its qty, so "all full" never closes it.
   const allItemsFull =
+    !isTransfer &&
     detail.items.length > 0 &&
     detail.items.every(
       (row) =>
@@ -137,6 +165,11 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
         await createAndOpen()
         return
       }
+      // A transfer is received once: there is no "second document" to offer.
+      if (isTransfer) {
+        void navigate({ to: '/sessions/$sessionId', params: { sessionId: existing.sessionId } })
+        return
+      }
       // Counted through the `sessionId` index rather than loading the rows: the sheet only needs
       // the number, and `localRepo.db` is already read directly on this screen (`db.units`).
       const lineCount = await localRepo.db.sessionItems
@@ -183,16 +216,16 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
       <AppBar
         title={detail.purchase.number ?? purchaseId}
         backTo="/pos"
-        backLabel="Kembali ke daftar PO"
+        backLabel={isTransfer ? 'Kembali ke daftar transfer' : 'Kembali ke daftar PO'}
         actions={
           <Badge tone={toneFor(detail.progress.progress)}>
             {PROGRESS_LABEL[detail.progress.progress]}
           </Badge>
         }
       />
-      <Card title={detail.purchase.vendorName}>
+      <Card title={isTransfer ? `Dari ${detail.purchase.vendorName}` : detail.purchase.vendorName}>
         <p className="text-sm text-fg-subtle">
-          Tanggal PO: {formatDate(detail.purchase.purchDate)}
+          {isTransfer ? 'Tanggal kirim' : 'Tanggal PO'}: {formatDate(detail.purchase.purchDate)}
         </p>
         <div className="mt-3">
           <SegmentedProgress
@@ -206,11 +239,11 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
         </p>
       </Card>
 
-      <Card title="Item PO">
+      <Card title={isTransfer ? 'Item transfer' : 'Item PO'}>
         {/* The empty state moved OUT of the list: it used to be a <p> directly inside <ul>, which
             is invalid markup, and VirtualList owns the <ul> now. */}
         {detail.items.length === 0 ? (
-          <EmptyState>Tidak ada item pada PO ini.</EmptyState>
+          <EmptyState>Tidak ada item pada dokumen ini.</EmptyState>
         ) : (
           /* Windowed: a PO may carry a thousand lines. This list sits in the MIDDLE of the page —
              the progress card above it, a Notice and a sticky action bar below — so the scroller is
@@ -226,7 +259,7 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
           <VirtualList
             as="ul"
             rows={detail.items}
-            label="Item PO"
+            label={isTransfer ? 'Item transfer' : 'Item PO'}
             getKey={(row) => row.purchaseItemId}
             rowHeight={() => PO_ITEM_ROW_HEIGHT}
             rowClassName="border-b border-line-soft"
@@ -260,14 +293,16 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
       {foreignOwnerLabel ? (
         <div className="mb-2">
           <Notice tone="warn">
-            {foreignOwnerLabel} sedang menerima PO ini di perangkat ini dan sesinya belum dikirim.
-            Qty-nya sudah ikut dihitung pada angka di atas. Kamu masih boleh memulai penerimaan
-            sendiri — pastikan tidak menghitung barang yang sama dua kali.
+            {isTransfer
+              ? `${foreignOwnerLabel} sedang menerima transfer ini di perangkat ini. Hanya satu penerimaan yang akan diterima server — pastikan tidak dikerjakan dua orang.`
+              : `${foreignOwnerLabel} sedang menerima PO ini di perangkat ini dan sesinya belum dikirim. Qty-nya sudah ikut dihitung pada angka di atas. Kamu masih boleh memulai penerimaan sendiri — pastikan tidak menghitung barang yang sama dua kali.`}
           </Notice>
         </div>
       ) : null}
 
-      {allItemsFull ? (
+      {transferBlock ? (
+        <Notice tone="warn">{transferBlock}</Notice>
+      ) : allItemsFull ? (
         <Notice tone="warn">
           Semua item sudah diterima penuh — tidak bisa memulai penerimaan baru.
           {foreignOwnerLabel
@@ -283,17 +318,23 @@ export function PoDetail({ purchaseId }: { purchaseId: string }) {
       <div className="sticky bottom-0 -mx-3 border-t border-line bg-chrome/95 px-3 py-2 backdrop-blur">
         {/* `duplicate !== null` too: `busy` is released the moment the sheet opens, and leaving the
             primary action live behind the scrim means it is guarded by pixels, not by focus. */}
-        <Button
-          className="w-full"
-          disabled={busy || allItemsFull || duplicate !== null}
-          onClick={() => void startReception()}
-        >
-          {busy
-            ? 'Menyiapkan…'
-            : allItemsFull
-              ? 'Semua item sudah diterima penuh'
-              : 'Mulai Penerimaan'}
-        </Button>
+        {inFlightSessionId ? (
+          <Button className="w-full" onClick={() => continueExisting(inFlightSessionId)}>
+            Lihat sesi yang menunggu
+          </Button>
+        ) : (
+          <Button
+            className="w-full"
+            disabled={busy || allItemsFull || transferBlock !== null || duplicate !== null}
+            onClick={() => void startReception()}
+          >
+            {busy
+              ? 'Menyiapkan…'
+              : allItemsFull
+                ? 'Semua item sudah diterima penuh'
+                : 'Mulai Penerimaan'}
+          </Button>
+        )}
       </div>
 
       {/* Last in the tree and positioned `fixed`, so it covers the sticky action bar above instead

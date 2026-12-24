@@ -5,6 +5,7 @@ import { closeDb, getDb } from '~/server/db/client'
 import { checkCredentialsWithAccess, loginOnline } from '~/server/services/auth-service'
 import { pullForDevice } from '~/server/services/pull-service'
 import { syncPush } from '~/server/services/sync-service'
+import { syncTransferPush } from '~/server/services/transfer-sync-service'
 import { StockOpsDb, type LocalCredential } from '~/data/local-db'
 import { computeFingerprint } from '~/server/crypto/credentials'
 import { LocalRepository } from '~/data/local-repo'
@@ -34,6 +35,7 @@ const directTransport: SyncTransport = {
   checkCredentials: (input) => checkCredentialsWithAccess(input.credentials),
   pull: (input) => pullForDevice(input),
   push: (input) => syncPush(input),
+  pushTransfers: (input) => syncTransferPush(input),
 }
 
 let db: StockOpsDb

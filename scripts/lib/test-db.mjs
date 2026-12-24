@@ -27,6 +27,10 @@ export const CLONED_TABLES = [
   'segment',
   'segment_detail',
   'segment_user',
+  'pos_location',
+  'pos_transfer',
+  'pos_transfer_item',
+  'pos_stock',
 ]
 
 export function resolveDbConfig() {

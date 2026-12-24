@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -13,7 +13,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  * deliberately different from what the visible rows add up to.
  */
 const mocks = vi.hoisted(() => ({
-  rows: { value: [] as Array<{ sessionId: string; status: string; userId: string }> },
+  rows: {
+    value: [] as Array<{ sessionId: string; status: string; userId: string; kind?: string }>,
+  },
 }))
 
 vi.mock('~/app/store/app-store', () => ({
@@ -67,7 +69,9 @@ vi.mock('~/features/sync/send-status-strip', () => ({
 }))
 
 vi.mock('~/features/receiving/session/session-group-list', () => ({
-  SessionGroupList: () => null,
+  SessionGroupList: ({ sessions }: { sessions: Array<{ sessionId: string }> }) => (
+    <p>{`rows:${sessions.map((session) => session.sessionId).join()}`}</p>
+  ),
 }))
 
 const { SessionList } = await import('~/features/receiving/session/session-list')
@@ -101,5 +105,24 @@ describe('daftar penerimaan: angka pada strip kirim', () => {
     render(<SessionList />)
 
     await waitFor(() => expect(screen.getByText('pending:0 running:2')).toBeInTheDocument())
+  })
+})
+
+describe('daftar penerimaan: saring jenis dokumen', () => {
+  it('menyaring baris saja; angka peringatan tetap menghitung semua', async () => {
+    mocks.rows.value = [
+      { sessionId: 'po', status: 'PENDING', userId: 'U1' },
+      { sessionId: 'trf', status: 'RUNNING', userId: 'U1', kind: 'TRANSFER' },
+    ]
+    render(<SessionList />)
+    await waitFor(() => expect(screen.getByText('rows:po,trf')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Transfer' }))
+    expect(screen.getByText('rows:trf')).toBeTruthy()
+    expect(screen.getByText('pending:1 running:1')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'PO' }))
+    expect(screen.getByText('rows:po')).toBeTruthy()
+    expect(screen.getByText('pending:1 running:1')).toBeTruthy()
   })
 })

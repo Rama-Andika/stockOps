@@ -188,7 +188,7 @@ describe('buildDiagnosticsSummary', () => {
     const summary = buildDiagnosticsSummary(PAYLOAD)
 
     expect(summary).toContain('Device: pdt-wh-001-abcdef')
-    expect(summary).toContain('Daftar PO perlu disegarkan: ya')
+    expect(summary).toContain('Daftar dokumen perlu disegarkan: ya')
     expect(summary.indexOf('UNHANDLED_ERROR')).toBeLessThan(summary.indexOf('PUSH_SESSION_FAILED'))
   })
 

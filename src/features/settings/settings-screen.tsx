@@ -349,10 +349,10 @@ export function SettingsScreen() {
                 onClick={() => void handleRefreshPo()}
               >
                 <RefreshCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Refresh PO</span>
+                <span>Refresh Dokumen</span>
               </Button>
               <p className="px-1 text-xs text-fg-subtle">
-                Perbarui daftar PO terbaru dari server tanpa mengunduh ulang master barang.
+                Perbarui daftar PO dan transfer dari server tanpa mengunduh ulang master barang.
               </p>
             </div>
 
@@ -364,13 +364,11 @@ export function SettingsScreen() {
                 onClick={() => void handleDownload()}
               >
                 <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>
-                  {pullProgress.running ? 'Sedang Mengunduh…' : 'Unduh Ulang Data (PO & Master)'}
-                </span>
+                <span>{pullProgress.running ? 'Sedang Mengunduh…' : 'Unduh Ulang Semua Data'}</span>
               </Button>
               <p className="px-1 text-xs text-fg-subtle">
-                Unduh penuh seluruh data barang, barcode, unit, vendor, dan PO untuk kesiapan kerja
-                offline.
+                Unduh penuh seluruh data barang, barcode, unit, vendor, PO, dan transfer untuk
+                kesiapan kerja offline.
               </p>
             </div>
 
@@ -440,8 +438,8 @@ export function SettingsScreen() {
         <div className="flex flex-col gap-2.5">
           <SettingRow
             icon={ListChecks}
-            title="Pilih Item dari Daftar PO"
-            description="Izinkan menambah item tanpa scan, dipilih langsung dari daftar item PO. Untuk barang tanpa barcode atau label rusak."
+            title="Pilih Item dari Daftar"
+            description="Izinkan menambah item tanpa scan, dipilih langsung dari daftar item dokumen (PO atau transfer). Untuk barang tanpa barcode atau label rusak."
             checked={preferences.manualPick}
             onChange={(checked) => updatePreferences({ manualPick: checked })}
           />

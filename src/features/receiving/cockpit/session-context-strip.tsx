@@ -12,6 +12,7 @@ export const SessionContextStrip = memo(function SessionContextStrip({
   ordered,
   serverReceived,
   localPending,
+  documentGone,
 }: {
   purchaseLabel: string
   vendorName: string
@@ -19,6 +20,8 @@ export const SessionContextStrip = memo(function SessionContextStrip({
   ordered: number
   serverReceived: number
   localPending: number
+  /** The document's lines are no longer on this device, so there is nothing to measure against. */
+  documentGone: boolean
 }) {
   return (
     <div className="border-b border-line pb-2">
@@ -27,13 +30,15 @@ export const SessionContextStrip = memo(function SessionContextStrip({
         <p className="shrink-0 text-sm text-fg-subtle">{itemCount} item discan</p>
       </div>
       <p className="truncate text-sm text-fg-subtle">{vendorName}</p>
-      <div className="mt-1">
-        <SegmentedProgress
-          ordered={ordered}
-          serverReceived={serverReceived}
-          localPending={localPending}
-        />
-      </div>
+      {documentGone ? null : (
+        <div className="mt-1">
+          <SegmentedProgress
+            ordered={ordered}
+            serverReceived={serverReceived}
+            localPending={localPending}
+          />
+        </div>
+      )}
     </div>
   )
 })

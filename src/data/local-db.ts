@@ -3,7 +3,14 @@ import { getDbName } from '~/core/base-path'
 import type { SessionStatus } from '~/core/contracts/constants'
 import type { DiagCategory, DiagDetail, DiagLevel } from '~/core/contracts/diag-events'
 
+/** Absent on a purchase order (and on every row written before transfers existed). */
+export type DocumentKind = 'TRANSFER'
+
 export interface LocalPurchase {
+  /** 'TRANSFER': this row is a transfer document, see `toTransferDocuments`. */
+  kind?: DocumentKind
+  /** Transfer only: the ERP data is incomplete, so it is listed but cannot be received. */
+  locked?: boolean
   purchaseId: string
   number: string | null
   status: string | null
@@ -98,6 +105,15 @@ export interface LocalCredential {
 }
 
 export interface LocalSession {
+  /** 'TRANSFER': `purchaseId` is a transfer id and `purchaseItemId` is `<transferId>:<itemMasterId>`. */
+  kind?: DocumentKind
+  /** Transfer only: the operator's note for the documents created for a difference. */
+  transferNote?: string
+  /**
+   * Transfer only: what the document listed when the operator confirmed, set by `finalizeSession`.
+   * The server compares it with the document, so an admin's later edit cannot slip through.
+   */
+  expected?: Array<{ itemMasterId: string; qty: number }>
   sessionId: string
   purchaseId: string
   /** PO number (denormalized) so it displays even if the PO is deleted/CLOSED. */

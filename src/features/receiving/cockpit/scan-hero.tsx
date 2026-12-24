@@ -45,7 +45,10 @@ export function ScanHero({
   onDismiss,
   onOpenPurchase,
   onPickFromPo,
+  isTransfer = false,
 }: {
+  /** The session receives a transfer document, not a PO: only the wording differs. */
+  isTransfer?: boolean
   state: ScanHeroState
   onUndo: () => void
   onDismiss: () => void
@@ -146,7 +149,7 @@ export function ScanHero({
               className="touch-target flex-1 rounded-lg bg-brand px-2 font-semibold text-on-brand transition hover:bg-brand-bright"
               onClick={onPickFromPo}
             >
-              Pilih dari PO
+              {isTransfer ? 'Pilih dari daftar' : 'Pilih dari PO'}
             </button>
             <button
               type="button"
@@ -175,7 +178,7 @@ export function ScanHero({
       <section role="alert" className="rounded-xl border border-info bg-info-wash/40 p-4">
         <p className="flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-info-text">
           <Info className="h-5 w-5" aria-hidden="true" />
-          Bukan item PO ini
+          {isTransfer ? 'Bukan item dokumen ini' : 'Bukan item PO ini'}
         </p>
         {/* `line-clamp-2` is a height guarantee, not styling: the scan loop has to fit 320×640
             without scrolling, and an ERP item name of 40+ characters — ordinary, not an edge
@@ -194,7 +197,9 @@ export function ScanHero({
           </p>
         ) : (
           <p className="mt-2 text-sm text-fg-soft">
-            Tidak ditambahkan. Barang ini tidak ada di PO mana pun yang tersimpan di perangkat.
+            {isTransfer
+              ? 'Tidak ditambahkan. Barang ini tidak ada di dokumen transfer ini.'
+              : 'Tidak ditambahkan. Barang ini tidak ada di PO mana pun yang tersimpan di perangkat.'}
           </p>
         )}
         {otherPurchase ? (
@@ -233,7 +238,7 @@ export function ScanHero({
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warn-text" aria-hidden="true" />
         <p className="min-w-0 text-lg font-bold leading-tight text-fg">
           <span className="block text-sm font-bold uppercase tracking-wide text-warn-text">
-            Lebih dari pesanan
+            {isTransfer ? 'Lebih dari yang dikirim' : 'Lebih dari pesanan'}
           </span>
           {state.itemName}
         </p>
@@ -244,7 +249,9 @@ export function ScanHero({
         <span className="text-warn-text">+{formatQty(state.excess)}</span>
       </p>
       <p className="mt-1 text-sm leading-snug text-fg-soft">
-        Sudah dicatat, menunggu persetujuan admin. Total dihitung dari semua perangkat.
+        {isTransfer
+          ? 'Sudah dicatat. Kelebihannya dibuatkan dokumen transfer saat dikirim.'
+          : 'Sudah dicatat, menunggu persetujuan admin. Total dihitung dari semua perangkat.'}
       </p>
       <div className="mt-2 flex gap-2">
         <button

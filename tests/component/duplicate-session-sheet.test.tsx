@@ -36,7 +36,7 @@ describe('DuplicateSessionSheet', () => {
   it('menyebut PO, jumlah item, dan waktu pembuatan', () => {
     setup()
     const dialog = screen.getByRole('dialog')
-    expect(dialog).toHaveTextContent('Sesi untuk PO ini sudah ada')
+    expect(dialog).toHaveTextContent('Sesi untuk dokumen ini sudah ada')
     expect(dialog).toHaveTextContent('PO10250001')
     expect(dialog).toHaveTextContent('3 item sudah discan')
     expect(dialog).toHaveTextContent('dibuat')

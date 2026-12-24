@@ -149,7 +149,7 @@ export function buildDiagnosticsSummary(payload: DiagnosticsExport, maxEntries =
     `Online: ${snapshot.online ? 'ya' : 'tidak'}`,
     `Kirim terakhir: ${formatDateTime(snapshot.lastPushAt)}`,
     `Unduh terakhir: ${formatDateTime(snapshot.lastPullAt)}`,
-    `Daftar PO perlu disegarkan: ${snapshot.purchasesStale ? 'ya' : 'tidak'}`,
+    `Daftar dokumen perlu disegarkan: ${snapshot.purchasesStale ? 'ya' : 'tidak'}`,
     `Sesi: ${sessions}`,
     `Log: ${snapshot.totalEntries} entri, ${snapshot.problemEntries} bermasalah`,
     '',

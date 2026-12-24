@@ -18,8 +18,10 @@ export function SessionLineList({
   editable,
   scrollRef,
   onSelect,
+  isTransfer = false,
 }: Pick<SessionData, 'lines' | 'items' | 'purchaseItemMap' | 'unitMap' | 'overLineIds'> & {
   editable: boolean
+  isTransfer?: boolean
   /** The element that scrolls the list, so that only the rows on screen are rendered. */
   scrollRef: RefObject<HTMLDivElement | null>
   onSelect: (lineId: string) => void
@@ -113,7 +115,7 @@ export function SessionLineList({
                       </p>
                       {purchaseItem ? (
                         <p className="truncate text-sm leading-5 tabular-nums text-fg-muted">
-                          Dipesan {formatQty(purchaseItem.qty)}{' '}
+                          {isTransfer ? 'Dikirim' : 'Dipesan'} {formatQty(purchaseItem.qty)}{' '}
                           {unitMap.get(purchaseItem.uomId) ?? ''}
                         </p>
                       ) : null}
@@ -122,7 +124,9 @@ export function SessionLineList({
                         manual, and at 360px two badges in a row push the item name into a third
                         line of wrapping. */}
                     <div className="flex shrink-0 flex-col items-end gap-1">
-                      {isOver ? <Badge tone="danger">Over-receive</Badge> : null}
+                      {isOver ? (
+                        <Badge tone="danger">{isTransfer ? 'Lebih' : 'Over-receive'}</Badge>
+                      ) : null}
                       {line.pickedManually ? <Badge tone="neutral">Manual</Badge> : null}
                     </div>
                   </div>

@@ -98,15 +98,15 @@ describe('SettingsScreen UI & UX', () => {
   it('mengaktifkan tombol aksi sinkronisasi saat online', () => {
     renderSettings({ online: true })
 
-    expect(screen.getByRole('button', { name: /Refresh PO/i })).toBeEnabled()
-    expect(screen.getByRole('button', { name: /Unduh Ulang Data/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Refresh Dokumen/i })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /Unduh Ulang Semua Data/i })).toBeEnabled()
   })
 
   it('menonaktifkan tombol sinkronisasi saat offline', () => {
     renderSettings({ online: false })
 
-    expect(screen.getByRole('button', { name: /Refresh PO/i })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /Unduh Ulang Data/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Refresh Dokumen/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Unduh Ulang Semua Data/i })).toBeDisabled()
   })
 
   it('menampilkan progress unduhan saat sedang berlangsung', () => {
@@ -118,11 +118,11 @@ describe('SettingsScreen UI & UX', () => {
     expect(screen.getByText(/150 \/ 300/i)).toBeInTheDocument()
   })
 
-  it('memanggil refreshPurchases saat tombol Refresh PO diklik', async () => {
+  it('memanggil refreshPurchases saat tombol Refresh Dokumen diklik', async () => {
     const refreshPurchases = vi.fn(async () => ({ ok: true, message: 'PO diperbarui.' }))
     renderSettings({ refreshPurchases })
 
-    const btn = screen.getByRole('button', { name: /Refresh PO/i })
+    const btn = screen.getByRole('button', { name: /Refresh Dokumen/i })
     fireEvent.click(btn)
 
     await waitFor(() => {
@@ -175,7 +175,7 @@ describe('SettingsScreen UI & UX', () => {
   it('saklar pilih item dari daftar PO menyala secara default dan bisa dimatikan', () => {
     renderSettings()
 
-    const toggle = screen.getByRole('switch', { name: 'Pilih Item dari Daftar PO' })
+    const toggle = screen.getByRole('switch', { name: 'Pilih Item dari Daftar' })
     // Default ON: ini satu-satunya cara mencatat barang yang barcode-nya tidak bisa discan, jadi
     // default OFF berarti tidak ada yang memakainya.
     expect(toggle).toHaveAttribute('aria-checked', 'true')
@@ -210,7 +210,7 @@ describe('SettingsScreen UI & UX', () => {
     expect(stored.manualPick).toBe(true)
   })
 
-  // Paragraf penjelas di bawah saklar "Pilih Item dari Daftar PO" sengaja dihapus dari layar, jadi
+  // Paragraf penjelas di bawah saklar "Pilih Item dari Daftar" sengaja dihapus dari layar, jadi
   // test yang mengunci copy-nya ikut dihapus — bukan dilonggarkan. Aturannya sendiri tidak
   // bergantung pada copy itu: `pickedManually` tidak pernah meninggalkan perangkat karena
   // `buildSessionPayload` memetakan field baris satu per satu, dan itulah yang dipagari tes sync.

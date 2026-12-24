@@ -230,6 +230,22 @@ Semuanya lewat satu komponen, `src/ui/virtual/virtual-list.tsx`:
 Yang **tidak** divirtualisasi: worklist over-receive (dibatasi server di 200 baris) dan layar
 review.
 
+### 3.6 Penerimaan dari dokumen transfer
+
+Selain PO, operator menerima barang kiriman antar lokasi (`pos_transfer` berstatus `IN TRANSIT`).
+
+- **Selesai sekaligus.** Berbeda dengan PO (yang hanya membuat dokumen `DRAFT`), penerimaan transfer
+  langsung meng-`APPROVE` dokumen ERP dan memindahkan stok dari lokasi transit ke tujuan, dalam satu
+  transaksi. Dokumen yang diterima dan tiap dokumen selisih dicatat di `document_history`.
+- **Selisih menjadi dokumen baru.** Kurang: retur `IN TRANSIT` ke pengirim, diselesaikan admin di
+  ERP (tidak tampil di PDT mana pun). Lebih: dokumen tambahan `APPROVED`. Qty dokumen asli tidak
+  pernah diubah.
+- **Perlindungan.** Dokumen diubah admin setelah dihitung → sesi kembali ke operator. Sudah diterima
+  atau dibatalkan → ditolak. Stok transit tidak lengkap atau lokasi tanpa kode → ditahan sampai admin
+  memperbaikinya.
+- **Hak tulis database.** User aplikasi butuh `UPDATE` pada `pos_transfer` dan
+  `pos_transfer_item`, serta `INSERT` pada `pos_transfer`, `pos_transfer_item`, dan `pos_stock`.
+
 ---
 
 ## 4. Struktur Proyek

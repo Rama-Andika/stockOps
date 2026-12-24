@@ -25,6 +25,8 @@ export interface CockpitActionDeps {
   sessionId: string
   purchaseId: string
   currentUserId: string | null
+  /** A transfer session never points at another document for an item that is not on it. */
+  isTransfer?: boolean
   unitMap: ReadonlyMap<string, string>
   scanRef: { readonly current: HTMLInputElement | null }
   lastScanRef: { current: LastAddition | null }
@@ -142,9 +144,10 @@ export function createCockpitActions(deps: CockpitActionDeps) {
         // Only reachable when the item resolved, so this lookup runs at most once per rejected
         // scan — and it uses the itemMasterId index, so it does not scan the table.
         const scannedItem = result.resolution.item
-        const others = scannedItem
-          ? await repo.findPurchasesWithItem(scannedItem.itemMasterId, purchaseId, currentUserId)
-          : null
+        const others =
+          scannedItem && !deps.isTransfer
+            ? await repo.findPurchasesWithItem(scannedItem.itemMasterId, purchaseId, currentUserId)
+            : null
         const [firstOther] = others?.rows ?? []
         deps.setHeroState({
           kind: 'NOT_IN_PO',

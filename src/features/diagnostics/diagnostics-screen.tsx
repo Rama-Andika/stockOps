@@ -161,7 +161,7 @@ export function DiagnosticsScreen() {
 
           {snapshot.purchasesStale ? (
             <Badge tone="warn" className="whitespace-normal text-left">
-              Daftar PO belum disegarkan — akan dicoba lagi saat kirim
+              Daftar dokumen belum disegarkan — akan dicoba lagi saat kirim
             </Badge>
           ) : null}
 
