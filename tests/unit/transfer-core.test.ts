@@ -6,7 +6,13 @@ import {
   sumByItem,
   transferLineKey,
 } from '~/core/transfer/quantities'
-import { buildTransferMarker, hasReceiveMarker, joinNote, toLatin1 } from '~/core/transfer/note'
+import {
+  buildTransferMarker,
+  hasReceiveMarker,
+  isReturnNote,
+  joinNote,
+  toLatin1,
+} from '~/core/transfer/note'
 
 describe('qty penerimaan transfer', () => {
   it('menjumlahkan baris item yang sama dan membuang total nol', () => {
@@ -57,6 +63,20 @@ describe('qty penerimaan transfer', () => {
 
   it('membuat kunci baris lokal', () => {
     expect(transferLineKey('10', '20')).toBe('10:20')
+  })
+})
+
+describe('penanda transfer setelah ERP membuang ";"', () => {
+  const session = { sessionId: 'sess-12345678', deviceId: 'd1', userId: '7' }
+
+  it('penanda terima dan retur tetap dikenali', () => {
+    const received = buildTransferMarker('RCV', session).replaceAll(';', '')
+    const returned = buildTransferMarker('RET', session).replaceAll(';', '')
+
+    expect(hasReceiveMarker(received, session.sessionId)).toBe(true)
+    expect(hasReceiveMarker(received, 'sess-1234567')).toBe(false)
+    expect(isReturnNote(returned)).toBe(true)
+    expect(isReturnNote(received)).toBe(false)
   })
 })
 

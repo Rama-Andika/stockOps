@@ -18,6 +18,13 @@
 
 export const TWO_POW_56 = 1n << 56n
 
+/**
+ * The app index whose id range holds the `document_history` rows whose id is computed from a PDT
+ * session id (src/server/services/session-record.ts). No writer may mint ids with it, which is why
+ * start-up refuses it as PDT_APP_ID_INDEX and ADMIN_APP_ID_INDEX.
+ */
+export const SESSION_HISTORY_APP_IDX = 3
+
 function assertAppIdx(appIdx: number): void {
   if (!Number.isInteger(appIdx) || appIdx < 0) {
     throw new Error(`appIdx harus berupa integer >= 0 (diterima: ${appIdx})`)

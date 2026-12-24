@@ -19,9 +19,11 @@ export function SessionLineList({
   scrollRef,
   onSelect,
   isTransfer = false,
+  nothingReceived = false,
 }: Pick<SessionData, 'lines' | 'items' | 'purchaseItemMap' | 'unitMap' | 'overLineIds'> & {
   editable: boolean
   isTransfer?: boolean
+  nothingReceived?: boolean
   /** The element that scrolls the list, so that only the rows on screen are rendered. */
   scrollRef: RefObject<HTMLDivElement | null>
   onSelect: (lineId: string) => void
@@ -58,7 +60,11 @@ export function SessionLineList({
         {/* The empty state is outside the list: a <p> directly inside <ul> is invalid markup, and
             VirtualList owns the <ul>. */}
         {lines.length === 0 ? (
-          <EmptyState>Belum ada item. Scan barcode untuk menambah.</EmptyState>
+          <EmptyState>
+            {nothingReceived
+              ? 'Tidak ada barang diterima.'
+              : 'Belum ada item. Scan barcode untuk menambah.'}
+          </EmptyState>
         ) : (
           /* Windowed: the server accepts up to 5000 lines in one session (MAX_SESSION_LINES), and
              a scan session that long is exactly the one running on the weakest device at the end of

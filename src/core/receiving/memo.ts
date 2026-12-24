@@ -30,16 +30,24 @@ export function buildSessionNote(input: SessionNote): string {
   return `${NOTE_SESSION_PREFIX}${input.sessionId};DEV=${input.deviceId};USR=${input.userId}`
 }
 
+/**
+ * The two forms a note of this session can start with. The ERP removes every ";" from a form field,
+ * so a document an admin saved on an ERP screen keeps the marker without them.
+ */
+export function sessionNoteNeedles(sessionId: string): [string, string] {
+  return [`${NOTE_SESSION_PREFIX}${sessionId};`, `${NOTE_SESSION_PREFIX}${sessionId}DEV=`]
+}
+
 export function parseSessionNote(note: string | null | undefined): SessionNote | null {
   if (typeof note !== 'string') return null
   const start = note.indexOf(NOTE_SESSION_PREFIX)
   if (start < 0) return null
   const payload = note.slice(start + NOTE_SESSION_PREFIX.length)
-  const [sessionIdPart] = payload.split(';')
-  const sessionId = (sessionIdPart ?? '').trim()
+  // A value ends at ";", or where the next key starts when the ERP has removed the ";".
+  const sessionId = (/^.*?(?=;|DEV=|\n|$)/.exec(payload)?.[0] ?? '').trim()
   if (!sessionId) return null
-  const deviceMatch = /DEV=([^;]*)/.exec(payload)
-  const userMatch = /USR=([^;]*)/.exec(payload)
+  const deviceMatch = /DEV=(.*?)(?=;|USR=|\n|$)/.exec(payload)
+  const userMatch = /USR=([^;\n]*)/.exec(payload)
   return {
     sessionId,
     deviceId: (deviceMatch?.[1] ?? '').trim(),

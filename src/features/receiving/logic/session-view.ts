@@ -66,6 +66,8 @@ const REJECTION_REASON: Readonly<Record<string, string>> = {
   VALIDATION: 'Isi dokumen ini ditolak server.',
   TRANSFER_NOT_FOUND: 'Transfer ini sudah tidak ada di admin.',
   TRANSFER_CLOSED: 'Transfer ini sudah diterima, dibatalkan, atau diurus admin di ERP.',
+  DOCUMENT_DELETED: 'Dokumen dari sesi ini sudah dihapus admin di ERP, tidak dibuat ulang.',
+  DOCUMENT_CANCELED: 'Dokumen dari sesi ini sudah dibatalkan admin di ERP, tidak dibuat ulang.',
 }
 
 /**

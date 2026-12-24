@@ -1,6 +1,7 @@
 import type { LocalItem, LocalPurchase, LocalPurchaseItem, LocalSessionItem } from '~/data/local-db'
 import type { LocalRepository } from '~/data/local-repo'
 import { MAX_SCAN_QTY } from '~/core/contracts/constants'
+import { dec2 } from '~/core/money/num'
 import { resolveConvQty } from '~/core/receiving/uom'
 
 export type ScanStatus = 'OK' | 'ITEM_NOT_FOUND' | 'NOT_IN_PO'
@@ -183,16 +184,17 @@ export async function addScannedItem(
 }
 
 /**
- * The two qty guard rails both entry points share. Returns the message to show, or `null` when the
- * qty is acceptable.
+ * The two qty guard rails every way of entering a qty shares: scan, pick from the list, and the edit
+ * sheet. Returns the message to show, or `null` when the qty is acceptable.
  *
  * `MAX_SCAN_QTY` is not a business rule but a guard rail (see its own comment): without it a stuck
  * scanner — or, now, a fat-fingered qty panel — writes an absurd qty into the session, which is then
- * pushed and prorated into the document's financial fields. Both paths must have it, and one copy is
+ * pushed and prorated into the document's financial fields. Every path must have it, and one copy is
  * how they stay identical.
  */
-function qtyRejection(qty: number): string | null {
-  if (!Number.isFinite(qty) || qty <= 0) return 'Qty harus lebih dari 0.'
+export function qtyRejection(qty: number): string | null {
+  // Rounded as it will be stored: a qty that rounds to 0 would delete the line.
+  if (!Number.isFinite(qty) || dec2(qty) <= 0) return 'Qty harus lebih dari 0.'
   if (qty > MAX_SCAN_QTY) {
     return `Qty ${qty} tidak masuk akal (maksimum ${MAX_SCAN_QTY}). Periksa kolom qty.`
   }

@@ -68,6 +68,16 @@ describe('pull-service: the received aggregate', () => {
     expect((await getReceivedAggregate()).size).toBe(0)
   })
 
+  it('leaves out the lines of a cancelled receipt', async () => {
+    await getDb().execute(sql`
+      INSERT INTO pos_receive (receive_id, status) VALUES (1441151880758558720, 'CANCELED')
+    `)
+    await insertReceiptLine('1441151880758558721', FIXTURE.purchaseItem.PI1, FIXTURE.item.I1, 4)
+    invalidateCache()
+
+    expect((await getReceivedAggregate()).size).toBe(0)
+  })
+
   it('ignores receipt lines that point at no PO line (purchase_item_id 0)', async () => {
     await insertReceiptLine('1441151880758558721', '0', FIXTURE.item.I1, 9)
     invalidateCache()

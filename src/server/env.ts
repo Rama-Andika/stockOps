@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import { SESSION_HISTORY_APP_IDX } from '~/core/identity/ids'
 
 function readInt(name: string, fallback: number): number {
   const raw = process.env[name]
@@ -51,6 +52,11 @@ export function assertDistinctAppIdx(env: ServerEnv = serverEnv): void {
   if (env.pdtAppIdx === env.adminAppIdx) {
     throw new Error(
       `PDT_APP_ID_INDEX (${env.pdtAppIdx}) tidak boleh sama dengan ADMIN_APP_ID_INDEX (${env.adminAppIdx})`,
+    )
+  }
+  if ([env.pdtAppIdx, env.adminAppIdx].includes(SESSION_HISTORY_APP_IDX)) {
+    throw new Error(
+      `PDT_APP_ID_INDEX dan ADMIN_APP_ID_INDEX tidak boleh ${SESSION_HISTORY_APP_IDX} (dipakai untuk riwayat sesi PDT)`,
     )
   }
 }

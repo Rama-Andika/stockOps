@@ -309,6 +309,7 @@ export function SessionCockpit({ sessionId }: { sessionId: string }) {
           {!editable || tab === 'items' ? (
             <SessionLineList
               isTransfer={isTransfer}
+              nothingReceived={session.nothingReceived}
               lines={lines}
               items={items}
               purchaseItemMap={purchaseItemMap}

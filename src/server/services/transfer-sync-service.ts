@@ -6,13 +6,25 @@
 
 import { sql } from 'drizzle-orm'
 import { getDb, withNamedLock, type Database } from '~/server/db/client'
-import { documentHistory } from '~/server/db/schema'
+import { hasPdtColumns } from '~/server/db/pdt-columns'
 import { rowsOf, str } from '~/server/db/rows'
 import { serverEnv } from '~/server/env'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
-import { checkCredentialRevocations, UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { getLocationIdsByUser } from '~/server/services/location-access'
+import {
+  authorizeDevice,
+  failedResult,
+  schemaRefusal,
+  sumExcess,
+  writeDocumentHistory,
+} from '~/server/services/push-common'
+import {
+  DOCUMENT_DELETED_MESSAGE,
+  documentCanceledMessage,
+  findSessionRefs,
+  sessionHistoryId,
+} from '~/server/services/session-record'
 import { sessionLimiter } from '~/server/services/sync-service'
 import { toMysqlDateTime } from '~/server/db/sql-utils'
 import { buildNumber, buildPrefix } from '~/core/identity/doc-number'
@@ -36,9 +48,9 @@ import {
   notOnDocument,
 } from '~/core/transfer/quantities'
 import {
-  RETURN_MARKER,
   buildTransferMarker,
   hasReceiveMarker,
+  isReturnNote,
   joinNote,
   toLatin1,
 } from '~/core/transfer/note'
@@ -50,6 +62,7 @@ import {
   TRANSFER_BLOCKED_CODE,
   TRANSFER_CHANGED_CODE,
   TRANSFER_STATUS_APPROVED,
+  TRANSFER_STATUS_CANCELED,
   TRANSFER_STATUS_IN_TRANSIT,
 } from '~/core/contracts/constants'
 import type {
@@ -70,12 +83,14 @@ type FailureCode = NonNullable<SyncSessionResult['code']>
  */
 const NUMBERING_LOCK = 'stockops:trfdoc'
 
-/** The ERP numbers its own documents without that lock, so a collision is retried this often. */
-const NUMBER_ATTEMPTS = 3
+/**
+ * How often a transaction is run in total. The ERP numbers its own documents without that lock, so
+ * a number can be taken; two receipts writing stock at once can also deadlock.
+ */
+const TRANSACTION_ATTEMPTS = 3
 
 interface Generators {
   stock: IdGenerator
-  history: IdGenerator
   transfer: IdGenerator
   item: IdGenerator
 }
@@ -89,6 +104,7 @@ export interface TransferSyncOptions {
 interface Context {
   db: Database
   now: () => Date
+  appIdx: number
   ids: Generators
 }
 
@@ -100,7 +116,6 @@ function generatorsFor(appIdx: number): Generators {
   if (!entry) {
     entry = {
       stock: new IdGenerator(appIdx),
-      history: new IdGenerator(appIdx),
       transfer: new IdGenerator(appIdx),
       item: new IdGenerator(appIdx),
     }
@@ -114,17 +129,7 @@ function refused(
   code: FailureCode,
   message: string,
 ): SyncSessionResult {
-  return {
-    sessionId: session.sessionId,
-    status: 'FAILED',
-    receiveId: null,
-    number: null,
-    overReceive: false,
-    excessTotal: 0,
-    lines: [],
-    code,
-    message,
-  }
+  return failedResult(session.sessionId, code, message)
 }
 
 function accepted(
@@ -149,7 +154,7 @@ function accepted(
       memo: null,
     }
   })
-  const excessTotal = dec2(lines.reduce((total, line) => total + line.excess, 0))
+  const excessTotal = sumExcess(lines)
   return {
     sessionId: session.sessionId,
     status: 'SYNCED',
@@ -164,43 +169,91 @@ function accepted(
 }
 
 /**
- * A new stock row made from an existing one: the item, unit and price stay, only the movement
- * changes. Done in SQL so decimals and dates never pass through JavaScript.
+ * Rows written by one statement. A transfer may hold 5000 lines, and one statement per line kept a
+ * receipt of that size far beyond the 30 seconds a device waits for its answer.
  */
-async function copyStockRow(
+const WRITE_CHUNK = 500
+
+function chunked<T>(rows: readonly T[]): T[][] {
+  const chunks: T[][] = []
+  for (let from = 0; from < rows.length; from += WRITE_CHUNK) {
+    chunks.push(rows.slice(from, from + WRITE_CHUNK))
+  }
+  return chunks
+}
+
+/** What a new stock row changes compared to the row it is made from. */
+interface StockMovement {
+  sourceStockId: string
+  stockId: bigint
+  locationId: string
+  type: number
+  inOut: 1 | -1
+  qty: number
+  transferItemId: string
+}
+
+/** What all rows of one document share. */
+interface MovementDocument {
+  date: string
+  userId: bigint
+  number: string
+  transferId: string
+}
+
+/**
+ * New stock rows made from existing ones: the item, unit and price stay, only the movement changes.
+ * Done in SQL so decimals and dates never pass through JavaScript. The movements travel as a
+ * derived table; STRAIGHT_JOIN makes the database walk it first and look each source row up by
+ * its primary key, never scan `pos_stock`. The CASTs fix the column types of that table.
+ */
+async function copyStockRows(
   db: Database,
-  sourceStockId: string,
-  row: {
-    stockId: bigint
-    locationId: string
-    type: number
-    inOut: 1 | -1
-    qty: number
-    date: string
-    userId: bigint
-    number: string
-    transferId: string
-    transferItemId: string
-  },
+  movements: readonly StockMovement[],
+  document: MovementDocument,
 ): Promise<void> {
-  await db.execute(sql`
-    INSERT INTO pos_stock
-      (stock_id, location_id, type, qty, price, total, item_master_id, item_code, item_barcode,
-       item_name, unit_id, unit, in_out, date, user_id, no_faktur, incoming_id, retur_id,
-       transfer_id, transfer_in_id, adjustment_id, opname_id, sales_detail_id, type_item,
-       receive_item_id, retur_item_id, transfer_item_id, adjustment_item_id, company_id,
-       costing_id, costing_item_id, repack_id, repack_item_id, lot_number, expired_date, status,
-       owner_id, owner_detail_id)
-    SELECT
-      ${row.stockId}, ${BigInt(row.locationId)}, ${row.type}, ${row.qty}, price,
-      ROUND(price * ${row.qty}, 2), item_master_id, item_code, item_barcode, item_name, unit_id,
-      unit, ${row.inOut}, ${row.date}, ${row.userId}, ${row.number}, incoming_id, retur_id,
-      ${BigInt(row.transferId)}, transfer_in_id, adjustment_id, opname_id, sales_detail_id,
-      type_item, receive_item_id, retur_item_id, ${BigInt(row.transferItemId)}, adjustment_item_id,
-      company_id, costing_id, costing_item_id, repack_id, repack_item_id, lot_number, expired_date,
-      status, owner_id, owner_detail_id
-    FROM pos_stock WHERE stock_id = ${BigInt(sourceStockId)}
-  `)
+  for (const chunk of chunked(movements)) {
+    const rows = sql.join(
+      chunk.map(
+        (row) => sql`SELECT
+          CAST(${BigInt(row.sourceStockId)} AS UNSIGNED) AS source_id,
+          CAST(${row.stockId} AS UNSIGNED) AS new_id,
+          CAST(${BigInt(row.locationId)} AS UNSIGNED) AS new_location_id,
+          CAST(${row.type} AS UNSIGNED) AS new_type,
+          CAST(${row.inOut} AS SIGNED) AS new_in_out,
+          CAST(${row.qty} AS DECIMAL(22,3)) AS new_qty,
+          CAST(${BigInt(row.transferItemId)} AS SIGNED) AS new_item_id`,
+      ),
+      sql` UNION ALL `,
+    )
+    await db.execute(sql`
+      INSERT INTO pos_stock
+        (stock_id, location_id, type, qty, price, total, item_master_id, item_code, item_barcode,
+         item_name, unit_id, unit, in_out, date, user_id, no_faktur, incoming_id, retur_id,
+         transfer_id, transfer_in_id, adjustment_id, opname_id, sales_detail_id, type_item,
+         receive_item_id, retur_item_id, transfer_item_id, adjustment_item_id, company_id,
+         costing_id, costing_item_id, repack_id, repack_item_id, lot_number, expired_date, status,
+         owner_id, owner_detail_id)
+      SELECT
+        m.new_id, m.new_location_id, m.new_type, m.new_qty, s.price,
+        ROUND(s.price * m.new_qty, 2), s.item_master_id, s.item_code, s.item_barcode, s.item_name,
+        s.unit_id, s.unit, m.new_in_out, ${document.date}, ${document.userId}, ${document.number},
+        s.incoming_id, s.retur_id, ${BigInt(document.transferId)}, s.transfer_in_id,
+        s.adjustment_id, s.opname_id, s.sales_detail_id, s.type_item, s.receive_item_id,
+        s.retur_item_id, m.new_item_id, s.adjustment_item_id, s.company_id, s.costing_id,
+        s.costing_item_id, s.repack_id, s.repack_item_id, s.lot_number, s.expired_date, s.status,
+        s.owner_id, s.owner_detail_id
+      FROM (${rows}) m
+      STRAIGHT_JOIN pos_stock s ON s.stock_id = m.source_id
+    `)
+  }
+}
+
+/** First row per item, so that looking one up is not a walk through all lines every time. */
+function firstByItem<T extends { itemMasterId: string }>(rows: readonly T[]): Map<string, T> {
+  const byItem = new Map<string, T>()
+  for (const row of rows) if (!byItem.has(row.itemMasterId)) byItem.set(row.itemMasterId, row)
+  return byItem
 }
 
 /** One line in the ERP's history of a transfer, so an admin sees that a device touched it. */
@@ -210,16 +263,20 @@ async function writeHistory(
   session: TransferSessionInput,
   transferId: bigint,
   description: string,
+  id?: bigint,
 ): Promise<void> {
-  await tx.insert(documentHistory).values({
-    documentHistoryId: ctx.ids.history.next(),
-    type: HISTORY_TYPE_TRANSFER,
-    userId: BigInt(session.userId),
-    employeeId: BigInt(0),
-    description,
-    refId: transferId,
-    date: toMysqlDateTime(ctx.now()),
-  })
+  await writeDocumentHistory(
+    tx,
+    ctx.appIdx,
+    {
+      type: HISTORY_TYPE_TRANSFER,
+      userId: BigInt(session.userId),
+      description,
+      refId: transferId,
+      date: toMysqlDateTime(ctx.now()),
+    },
+    id,
+  )
 }
 
 interface Receipt {
@@ -249,7 +306,7 @@ async function approveOriginal(
   await tx.execute(sql`
     UPDATE pos_transfer
     SET status = ${TRANSFER_STATUS_APPROVED}, approval_1 = ${userId}, approval_1_date = ${date},
-        date = ${date}, note = ${note}
+        date = ${date}, note = ${note}, pdt_session_id = ${session.sessionId}, pdt_doc_type = 'RCV'
     WHERE transfer_id = ${transferId}
   `)
   await writeHistory(
@@ -258,41 +315,57 @@ async function approveOriginal(
     session,
     transferId,
     `Transfer document ${str(header.number)} received from PDT device ${session.deviceId}.`,
+    sessionHistoryId(session.sessionId),
   )
 
+  const rowsByItem = new Map<string, TransferItemRecord[]>()
+  for (const item of items) {
+    const rows = rowsByItem.get(item.itemMasterId)
+    if (rows) rows.push(item)
+    else rowsByItem.set(item.itemMasterId, [item])
+  }
+  const approvals: { transferItemId: string; qty: number }[] = []
   for (const diff of diffs) {
-    const rows = items.filter((item) => item.itemMasterId === diff.itemMasterId)
+    const rows = rowsByItem.get(diff.itemMasterId) ?? []
     const approved = allocate(
       rows.map((row) => Number(row.qty)),
       diff.received,
     )
     for (const [index, row] of rows.entries()) {
-      await tx.execute(sql`
-        UPDATE pos_transfer_item SET qty_approve = ${approved[index] ?? 0}
-        WHERE transfer_item_id = ${BigInt(row.transferItemId)}
-      `)
+      approvals.push({ transferItemId: row.transferItemId, qty: approved[index] ?? 0 })
     }
   }
+  for (const chunk of chunked(approvals)) {
+    const cases = sql.join(
+      chunk.map((row) => sql`WHEN ${BigInt(row.transferItemId)} THEN ${row.qty}`),
+      sql` `,
+    )
+    const ids = sql.join(
+      chunk.map((row) => sql`${BigInt(row.transferItemId)}`),
+      sql`, `,
+    )
+    await tx.execute(sql`
+      UPDATE pos_transfer_item SET qty_approve = CASE transfer_item_id ${cases} END
+      WHERE transfer_item_id IN (${ids})
+    `)
+  }
 
-  // shortcut: two statements per line; batch them if documents of thousands of lines appear.
   const destination = str(header.to_location_id)
+  const movements: StockMovement[] = []
   for (const source of transit) {
     const movement = {
+      sourceStockId: source.stockId,
       qty: Number(source.qty),
-      date,
-      userId,
-      number: str(header.number),
-      transferId: session.transferId,
       transferItemId: source.transferItemId,
     }
-    await copyStockRow(tx, source.stockId, {
+    movements.push({
       ...movement,
       stockId: ctx.ids.stock.next(),
       locationId: source.locationId,
       type: STOCK_TYPE_TRANSFER_OUT,
       inOut: -1,
     })
-    await copyStockRow(tx, source.stockId, {
+    movements.push({
       ...movement,
       stockId: ctx.ids.stock.next(),
       locationId: destination,
@@ -300,6 +373,12 @@ async function approveOriginal(
       inOut: 1,
     })
   }
+  await copyStockRows(tx, movements, {
+    date,
+    userId,
+    number: str(header.number),
+    transferId: session.transferId,
+  })
 }
 
 interface DocumentNumber {
@@ -406,7 +485,7 @@ async function createChildDocument(
     INSERT INTO pos_transfer
       (transfer_id, date, status, from_location_id, to_location_id, note, counter, number,
        approval_1, approval_2, approval_3, approval_4, user_id, prefix_number, approval_1_date,
-       approval_3_date, type, company_id, created_at, posted_status, posted_by_id)
+       approval_3_date, type, company_id, created_at, posted_status, posted_by_id, pdt_doc_type)
     VALUES
       (${transferId}, ${date},
        ${isReturn ? TRANSFER_STATUS_IN_TRANSIT : TRANSFER_STATUS_APPROVED},
@@ -414,7 +493,7 @@ async function createChildDocument(
        ${child.number.counter}, ${child.number.number},
        ${isReturn ? 0n : userId}, 0, ${userId}, 0, ${userId}, ${child.number.prefix},
        ${isReturn ? null : date}, ${date}, ${header.type ?? null}, ${header.company_id ?? null},
-       ${toMysqlDateTime(ctx.now())}, 0, 0)
+       ${toMysqlDateTime(ctx.now())}, 0, 0, ${child.kind})
   `)
   await writeHistory(
     ctx,
@@ -424,22 +503,17 @@ async function createChildDocument(
     `New transfer document ${child.number.number} created from PDT device ${session.deviceId}.`,
   )
 
+  // Both lookups always find a row: a line comes from the diff of these very rows, and the stock
+  // was checked.
+  const templates = firstByItem(items)
+  const sources = firstByItem(transit)
+  const newItems: { templateId: string; itemId: bigint; qty: number }[] = []
+  const movements: StockMovement[] = []
   for (const line of child.lines) {
-    // Both exist: the line comes from the diff of these very rows, and the stock was checked.
-    const template = items.find((item) => item.itemMasterId === line.itemMasterId)!
-    const source = transit.find((stock) => stock.itemMasterId === line.itemMasterId)!
+    const template = templates.get(line.itemMasterId)!
+    const source = sources.get(line.itemMasterId)!
     const itemId = ctx.ids.item.next()
-
-    await tx.execute(sql`
-      INSERT INTO pos_transfer_item
-        (transfer_item_id, transfer_id, item_master_id, qty, price, amount, note, exp_date, type,
-         company_id, qty_request, item_barcode, qty_stock, qty_order, qty_approve, qty_checked)
-      SELECT
-        ${itemId}, ${transferId}, item_master_id, ${line.qty}, price,
-        ROUND(price * ${line.qty}, 2), '', exp_date, type, company_id, 0, item_barcode, 0, 0,
-        ${isReturn ? 0 : line.qty}, ${line.qty}
-      FROM pos_transfer_item WHERE transfer_item_id = ${BigInt(template.transferItemId)}
-    `)
+    newItems.push({ templateId: template.transferItemId, itemId, qty: line.qty })
 
     const send = [
       { locationId: child.fromLocationId, type: STOCK_TYPE_TRANSFER_OUT, inOut: -1 as const },
@@ -450,32 +524,60 @@ async function createChildDocument(
       { locationId: child.toLocationId, type: STOCK_TYPE_TRANSFER_IN, inOut: 1 as const },
     ]
     for (const movement of isReturn ? send : [...send, ...receive]) {
-      await copyStockRow(tx, source.stockId, {
+      movements.push({
         ...movement,
+        sourceStockId: source.stockId,
         stockId: ctx.ids.stock.next(),
         qty: line.qty,
-        date,
-        userId,
-        number: child.number.number,
-        transferId: String(transferId),
         transferItemId: String(itemId),
       })
     }
   }
+
+  for (const chunk of chunked(newItems)) {
+    const rows = sql.join(
+      chunk.map(
+        (row) => sql`SELECT
+          CAST(${BigInt(row.templateId)} AS SIGNED) AS template_id,
+          CAST(${row.itemId} AS SIGNED) AS new_id,
+          CAST(${row.qty} AS DECIMAL(22,3)) AS new_qty`,
+      ),
+      sql` UNION ALL `,
+    )
+    await tx.execute(sql`
+      INSERT INTO pos_transfer_item
+        (transfer_item_id, transfer_id, item_master_id, qty, price, amount, note, exp_date, type,
+         company_id, qty_request, item_barcode, qty_stock, qty_order, qty_approve, qty_checked)
+      SELECT
+        m.new_id, ${transferId}, t.item_master_id, m.new_qty, t.price,
+        ROUND(t.price * m.new_qty, 2), '', t.exp_date, t.type, t.company_id, 0, t.item_barcode,
+        0, 0, ${isReturn ? sql`0` : sql`m.new_qty`}, m.new_qty
+      FROM (${rows}) m
+      STRAIGHT_JOIN pos_transfer_item t ON t.transfer_item_id = m.template_id
+    `)
+  }
+  await copyStockRows(tx, movements, {
+    date,
+    userId,
+    number: child.number.number,
+    transferId: String(transferId),
+  })
 }
 
-function isDuplicateKey(error: unknown): boolean {
+const RETRYABLE_ERRORS: readonly string[] = ['ER_DUP_ENTRY', 'ER_LOCK_DEADLOCK']
+
+function isRetryable(error: unknown): boolean {
   const failure = error as { code?: string; cause?: { code?: string } } | null
-  return failure?.code === 'ER_DUP_ENTRY' || failure?.cause?.code === 'ER_DUP_ENTRY'
+  return RETRYABLE_ERRORS.includes(failure?.cause?.code ?? failure?.code ?? '')
 }
 
-/** Runs a whole transaction again when the document number it picked was taken meanwhile. */
-async function retryOnTakenNumber<T>(run: () => Promise<T>): Promise<T> {
+/** Runs a whole transaction again after a taken document number or a deadlock. */
+export async function retryTransaction<T>(run: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await run()
     } catch (error) {
-      if (attempt >= NUMBER_ATTEMPTS || !isDuplicateKey(error)) throw error
+      if (attempt >= TRANSACTION_ATTEMPTS || !isRetryable(error)) throw error
     }
   }
 }
@@ -490,34 +592,50 @@ async function receiveTransfer(
   // FOR UPDATE: an admin approving or cancelling the same document in the ERP waits for us.
   const header = rowsOf<Row>(
     await tx.execute(sql`
-      SELECT transfer_id, status, from_location_id, to_location_id, note, number, type, company_id
+      SELECT transfer_id, status, from_location_id, to_location_id, note, number, type, company_id,
+             pdt_session_id, pdt_doc_type
       FROM pos_transfer WHERE transfer_id = ${BigInt(session.transferId)} FOR UPDATE
     `),
   )[0]
-  if (!header) return refused(session, 'TRANSFER_NOT_FOUND', 'Dokumen transfer tidak ditemukan.')
+  // Stays when the document is deleted, see session-record.ts.
+  const receivedBefore = (await findSessionRefs(tx, [session.sessionId])).has(session.sessionId)
+  if (!header) {
+    return receivedBefore
+      ? refused(session, 'DOCUMENT_DELETED', DOCUMENT_DELETED_MESSAGE)
+      : refused(session, 'TRANSFER_NOT_FOUND', 'Dokumen transfer tidak ditemukan.')
+  }
 
   const items = await readTransferItems(tx, [session.transferId])
   const sent = sumByItem(items)
   const number = str(header.number)
 
   // The replay check comes BEFORE the status check: a received document is no longer IN TRANSIT.
-  if (hasReceiveMarker(str(header.note ?? ''), session.sessionId)) {
-    return accepted(session, number, sent, 'IDEMPOTENT_REPLAY', 'Dokumen sudah pernah diterima.')
-  }
-  if (!userLocationIds.includes(str(header.to_location_id))) {
-    return refused(
-      session,
-      LOCATION_FORBIDDEN_CODE,
-      'Kamu tidak punya akses ke lokasi tujuan dokumen ini.',
-    )
+  const note = str(header.note ?? '')
+  if (
+    receivedBefore ||
+    str(header.pdt_session_id ?? '') === session.sessionId ||
+    hasReceiveMarker(note, session.sessionId)
+  ) {
+    return str(header.status) === TRANSFER_STATUS_CANCELED
+      ? refused(session, 'DOCUMENT_CANCELED', documentCanceledMessage(number))
+      : accepted(session, number, sent, 'IDEMPOTENT_REPLAY', 'Dokumen sudah pernah diterima.')
   }
   // A return is refused here too: a device may have downloaded it before the pull left it out.
-  const isReturn = str(header.note ?? '').includes(RETURN_MARKER)
+  const isReturn = str(header.pdt_doc_type ?? '') === 'RET' || isReturnNote(note)
   if (str(header.status) !== TRANSFER_STATUS_IN_TRANSIT || isReturn) {
     return refused(
       session,
       'TRANSFER_CLOSED',
       'Transfer ini sudah diterima, dibatalkan, atau diurus admin di ERP.',
+    )
+  }
+  // Checked AFTER the status, as for a PO: a closed document keeps its permanent answer even when
+  // the access was taken back too.
+  if (!userLocationIds.includes(str(header.to_location_id))) {
+    return refused(
+      session,
+      LOCATION_FORBIDDEN_CODE,
+      'Kamu tidak punya akses ke lokasi tujuan dokumen ini.',
     )
   }
 
@@ -574,27 +692,17 @@ export async function syncTransferPush(
   input: TransferPushInput,
   options: TransferSyncOptions = {},
 ): Promise<PushResult> {
+  const appIdx = options.pdtAppIdx ?? serverEnv.pdtAppIdx
   const ctx: Context = {
     db: options.db ?? getDb(),
     now: options.now ?? (() => new Date()),
-    ids: generatorsFor(options.pdtAppIdx ?? serverEnv.pdtAppIdx),
+    appIdx,
+    ids: generatorsFor(appIdx),
   }
 
-  const revoked = await checkCredentialRevocations(input.credentials, ctx.db)
-  const revokedIds = new Set(revoked.map((entry) => entry.userId))
-  if (!input.credentials.some((credential) => !revokedIds.has(credential.userId))) {
-    log.warn(
-      { deviceId: input.deviceId, sessions: input.sessions.length },
-      'perangkat tidak berwenang',
-    )
-    return {
-      results: input.sessions.map((session) =>
-        refused(session, 'UNAUTHORIZED', UNAUTHORIZED_MESSAGE),
-      ),
-      revoked,
-      serverTime: new Date().toISOString(),
-    }
-  }
+  const { revoked, refusal } = await authorizeDevice(input, ctx.db)
+  if (refusal) return refusal
+  if (!(await hasPdtColumns(ctx.db))) return schemaRefusal(input.sessions, revoked)
 
   const accessByUser = await getLocationIdsByUser(
     [...new Set(input.sessions.map((session) => session.userId))],
@@ -604,16 +712,20 @@ export async function syncTransferPush(
   const results: SyncSessionResult[] = []
   for (const session of input.sessions) {
     try {
+      const write = () =>
+        retryTransaction(() =>
+          ctx.db.transaction((tx) =>
+            receiveTransfer(ctx, tx, session, accessByUser.get(session.userId) ?? []),
+          ),
+        )
+      // A document number is needed only when a difference creates a document. Without one the
+      // shared numbering lock is not taken, so a big receipt does not hold up all the others. A
+      // session whose `expected` no longer matches the ERP document is refused before any number.
+      const needsNumber = !sameQuantities(sumByItem(session.expected), sumByItem(session.lines))
       // The limiter is shared with syncPush: both draw on the same connection pool.
       const ran = await sessionLimiter.run(() =>
         withNamedLock(`stockops:trf:${session.transferId}`, () =>
-          withNamedLock(NUMBERING_LOCK, () =>
-            retryOnTakenNumber(() =>
-              ctx.db.transaction((tx) =>
-                receiveTransfer(ctx, tx, session, accessByUser.get(session.userId) ?? []),
-              ),
-            ),
-          ),
+          needsNumber ? withNamedLock(NUMBERING_LOCK, write) : write(),
         ),
       )
       results.push(ran.value)

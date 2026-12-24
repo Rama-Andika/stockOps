@@ -102,6 +102,7 @@ export function SettingsScreen() {
   const counts = useLive(() => localRepo.masterCounts(), [], {})
   const sessionCount = useLive(() => localRepo.db.sessions.count(), [], 0)
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `counts` is the trigger to read the storage estimate again
   useEffect(() => {
     let cancelled = false
     void (async () => {

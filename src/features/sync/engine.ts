@@ -516,6 +516,7 @@ export function buildTransferPayload(
       itemMasterId: line.itemMasterId,
       qty: line.qty,
     })),
+    ...(session.nothingReceived && items.length === 0 ? { nothingReceived: true } : {}),
   }
 }
 
@@ -598,7 +599,7 @@ export async function buildTransferPayloads(
   const payloads: TransferSessionInput[] = []
   for (const session of pending) {
     const items = lines.get(session.sessionId) ?? []
-    if (items.length === 0 || !session.expected?.length) {
+    if ((items.length === 0 && !session.nothingReceived) || !session.expected?.length) {
       await repo.markFailed(session.sessionId, 'Sesi tidak memiliki item.')
       continue
     }

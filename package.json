@@ -23,6 +23,7 @@
     "release:pack": "node scripts/deploy/package.mjs",
     "smoke:build": "node scripts/smoke-build.mjs",
     "perf:probe": "node scripts/perf-probe.mjs",
+    "db:columns": "node scripts/lib/pdt-columns.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",

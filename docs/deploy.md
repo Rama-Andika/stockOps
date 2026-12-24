@@ -251,6 +251,33 @@ chmod 600 /home/oxy/web-server/oxy-stockops-staging-5005/stockops.env
 
 ---
 
+## Kolom database milik StockOps
+
+Saat menyala, server menambahkan sendiri 3 kolom dan 2 indeks pada tabel `pos_receive` dan
+`pos_transfer`. ERP tidak terganggu. User database di `stockops.env` harus punya hak `ALTER`,
+`CREATE`, dan `INSERT` pada dua tabel itu.
+
+Sesudah C9, cek log server:
+
+```bash
+docker compose -p stockops-staging-5005 logs app | grep "Kolom StockOps"
+```
+
+Yang dibaca baris paling bawah.
+
+| Yang tertulis | Artinya |
+|---|---|
+| `Kolom StockOps dipasang (5 langkah).` | baru dipasang, beres |
+| `Kolom StockOps sudah terpasang.` | sudah ada (atau dipasang DBA), beres |
+| `Kolom StockOps belum bisa dipasang` | gagal; PDT bisa scan, tetapi belum bisa mengirim. Server mencoba lagi tiap menit |
+
+Kalau gagal terus (biasanya user database tidak punya hak), minta DBA menjalankan
+`scripts/sql/stockops-columns.sql`. File itu ada di repo, bukan di paket server.
+
+Kembali ke versi lama **tidak perlu** menghapus kolom; versi lama mengabaikannya.
+
+---
+
 ## Kembali ke versi lama
 
 Dipakai kalau versi baru bermasalah. Di server:
@@ -350,6 +377,7 @@ Pertama kali memasang produksi, tambahan yang diperlukan:
 | Gagal `mount` folder `logs` | folder `logs` belum ada | jalankan C4 |
 | Halaman `404` | `STOCKOPS_BASE_PATH` di `stockops.env` tidak sama dengan paket | samakan, lalu ulangi C9 |
 | Login gagal, log menulis `Konfigurasi produksi tidak aman` | kunci rahasia lemah, atau data database kosong | perbaiki `stockops.env`, lalu ulangi C9 |
+| PDT menampilkan `Server belum siap menerima dokumen` | kolom database belum terpasang | lihat [Kolom database milik StockOps](#kolom-database-milik-stockops) |
 | Sudah mengubah `stockops.env` tapi tidak berpengaruh | pengaturan hanya dibaca saat container dibuat | ulangi C9 (`restart` saja tidak cukup) |
 
 ---
@@ -371,8 +399,11 @@ Keadaan per 3 Desember 2026; cek lagi sebelum dipakai di gudang.
 3. **User database terlalu berkuasa.** `oxy` bisa mengubah semua database, termasuk produksi. Minta
    DBA membuat user khusus: `SELECT` pada `pos_purchase`, `pos_purchase_item`, `pos_receive`,
    `pos_receive_item`, `pos_item_master`, `pos_unit`, `vendor`, `pos_vendor_item`, `sysuser`,
-   `document_history`, `segment`, `segment_detail`, `segment_user`; dan `INSERT` pada
-   `pos_receive`, `pos_receive_item`, `document_history`.
+   `document_history`, `segment`, `segment_detail`, `segment_user`, `pos_location`,
+   `pos_transfer`, `pos_transfer_item`, `pos_stock`; `INSERT` pada `pos_receive`,
+   `pos_receive_item`, `document_history`, `pos_transfer`, `pos_transfer_item`, `pos_stock`;
+   `UPDATE` pada `pos_transfer`, `pos_transfer_item`; dan `ALTER`, `CREATE`, `INSERT` pada
+   `pos_receive`, `pos_transfer` (untuk kolom StockOps).
 4. **Cek data dan percepat database.** Minta DBA menjalankan `scripts/sql/stockops-indexes-check.sql`
    (hanya membaca). Angka hasil kueri terakhir **harus 0**; kalau tidak, jumlah "sudah diterima"
    bisa salah. Kalau 0, DBA boleh menjalankan `scripts/sql/stockops-indexes.sql` supaya sinkron

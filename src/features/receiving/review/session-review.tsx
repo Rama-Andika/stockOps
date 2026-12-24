@@ -82,7 +82,13 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [bulkText, setBulkText] = useState('')
   const [bulkError, setBulkError] = useState('')
-  const [note, setNote] = useState('')
+  // The transfer note lives in a ref, not in state: this screen renders every line of the document,
+  // and a state here rendered all of them again on each key (over 1 second per key at 5000 lines).
+  // null = nothing typed yet, so the stored note is the text.
+  const typedNote = useRef<string | null>(null)
+  // Which differences the operator has confirmed, as text: a tick does not carry over when the
+  // differences change under it (the document was edited in the ERP and pulled again).
+  const [confirmedDiffs, setConfirmedDiffs] = useState('')
   // A transfer has no vendor paperwork and no expiry dates to fill in; it shows the differences
   // against the document instead. The names are read here because an item that was not scanned
   // at all is still listed as short.
@@ -117,13 +123,13 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
     [],
   )
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: depending on `session` would overwrite what is being typed on every live update
   useEffect(() => {
     if (session) {
       setInvoice(session.invoiceNumber)
       setDoNumber(session.doNumber)
-      setNote(session.transferNote ?? '')
     }
-  }, [session?.invoiceNumber, session?.doNumber, session?.transferNote])
+  }, [session?.invoiceNumber, session?.doNumber])
 
   if (!session) return <Loading label="Memuat sesi…" />
   // Same window as in the cockpit: the shell is about to redirect to /login, and refusing the
@@ -135,6 +141,14 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
   }
 
   const today = toLocalDateIso(new Date())
+  const noteText = () => typedNote.current ?? session.transferNote ?? ''
+  // A transfer has one line per item, so one lookup per item instead of a search per row.
+  const uomByItem = new Map(documentRows.map((row) => [row.itemMasterId, row.uomId]))
+  const diffs = isTransfer ? diffQuantities(sumByItem(documentRows), sumByItem(lines)) : []
+  const diffKey = diffs
+    .filter((diff) => diff.short > 0 || diff.excess > 0)
+    .map((diff) => `${diff.itemMasterId}:${diff.sent}:${diff.scanned}`)
+    .join()
 
   const typeDate = (lineId: string, raw: string) => {
     setTexts((previous) => ({ ...previous, [lineId]: maskExpiredDateInput(raw) }))
@@ -224,7 +238,7 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
       await localRepo.updateSessionDraft(session.sessionId, {
         invoiceNumber: invoice.trim(),
         doNumber: doNumber.trim(),
-        ...(isTransfer ? { transferNote: note } : {}),
+        ...(isTransfer ? { transferNote: noteText() } : {}),
       })
     } catch {
       // Staying put is the point: the numbers are still on screen, so they can be written down
@@ -297,7 +311,8 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
       toast('danger', 'Nomor invoice dan nomor DO wajib diisi.')
       return
     }
-    if (lines.length === 0) {
+    // A transfer may be sent with no line at all, through the "nothing arrived" tick below.
+    if (lines.length === 0 && !isTransfer) {
       // Back to the scan tab, the way the pre-F5d flow did it: this screen cannot accept a scan,
       // so leaving the operator here is a soft dead end.
       toast('danger', 'Belum ada item yang discan.')
@@ -313,6 +328,22 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
     ) {
       toast('danger', 'Ada item yang sudah tidak ada di dokumen. Hapus dulu.')
       void saveDraftAndLeave('items')
+      return
+    }
+    const nothingReceived = isTransfer && lines.length === 0
+    if (diffKey && confirmedDiffs !== diffKey) {
+      toast(
+        'danger',
+        nothingReceived
+          ? 'Belum ada item yang discan. Scan barang, atau centang "Tidak ada barang diterima".'
+          : 'Hitung ulang selisihnya, lalu centang kotak konfirmasi.',
+      )
+      document.getElementById('transfer-confirm')?.focus()
+      return
+    }
+    if (nothingReceived && !noteText().trim()) {
+      toast('danger', 'Isi alasan kenapa tidak ada barang diterima.')
+      document.getElementById('transfer-note')?.focus()
       return
     }
     // A date still sitting in the bulk field was never applied; sending now would drop it without
@@ -347,7 +378,8 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
         invoiceNumber: invoice.trim(),
         doNumber: doNumber.trim(),
         receiveDate: session.receiveDate || toLocalDateTime(new Date()),
-        transferNote: note,
+        transferNote: noteText(),
+        nothingReceived,
       })
       const result = await sync()
       if (result.ok) {
@@ -400,16 +432,20 @@ export function SessionReview({ sessionId }: { sessionId: string }) {
         <div className="mt-3">
           {isTransfer ? (
             <TransferDiffCard
-              diffs={diffQuantities(sumByItem(documentRows), sumByItem(lines))}
+              diffs={diffs}
               removedItemIds={notOnDocument(sumByItem(documentRows), sumByItem(lines))}
               itemName={(id) => documentItems.get(id)?.name ?? id}
               unitName={(id) => {
-                const uomId = documentRows.find((row) => row.itemMasterId === id)?.uomId ?? ''
+                const uomId = uomByItem.get(id) ?? ''
                 return unitMap.get(uomId) ?? uomId
               }}
               fromName={session.vendorName ?? '-'}
-              note={note}
-              onNoteChange={setNote}
+              note={noteText()}
+              onNoteChange={(value) => {
+                typedNote.current = value
+              }}
+              confirmed={confirmedDiffs === diffKey}
+              onConfirmedChange={(ticked) => setConfirmedDiffs(ticked ? diffKey : '')}
             />
           ) : (
             <VendorDocCard

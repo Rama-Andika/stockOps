@@ -28,6 +28,7 @@ import {
   shouldCompress,
 } from './lib/http-guards.mjs'
 import { loadAppEnv } from './lib/load-env.mjs'
+import { startPdtColumns } from './lib/pdt-columns.mjs'
 import { createRequestId } from './lib/request-id.mjs'
 
 const gzipAsync = promisify(gzip)
@@ -394,6 +395,10 @@ async function loadTlsOptions() {
 }
 
 const server = useTls ? createHttpsServer(await loadTlsOptions(), listener) : createServer(listener)
+
+// StockOps' own columns in the admin database, added before any device can connect. A failure does
+// not stop the server: pushes are held on the devices until the columns exist.
+await startPdtColumns()
 
 server.listen(port, '0.0.0.0', () => {
   console.log(

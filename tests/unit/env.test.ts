@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assertDistinctAppIdx,
   assertProductionSecrets,
   isProductionRuntime,
   serverEnv,
@@ -12,6 +13,18 @@ const RAW_OK = { DB_USER: 'stockops', DB_PASSWORD: 'rahasia', DB_NAME: 'erp' }
 function envWith(secret: string): ServerEnv {
   return { ...serverEnv, credentialHmacSecret: secret }
 }
+
+describe('assertDistinctAppIdx', () => {
+  const idx = (pdtAppIdx: number, adminAppIdx: number) =>
+    ({ pdtAppIdx, adminAppIdx }) as unknown as ServerEnv
+
+  it('menolak indeks yang sama dan indeks yang dipakai riwayat sesi', () => {
+    expect(() => assertDistinctAppIdx(idx(2, 1))).not.toThrow()
+    expect(() => assertDistinctAppIdx(idx(2, 2))).toThrow('tidak boleh sama')
+    expect(() => assertDistinctAppIdx(idx(3, 1))).toThrow('riwayat sesi')
+    expect(() => assertDistinctAppIdx(idx(2, 3))).toThrow('riwayat sesi')
+  })
+})
 
 describe('assertProductionSecrets', () => {
   it('lolos untuk secret kuat & kredensial DB yang diisi eksplisit', () => {

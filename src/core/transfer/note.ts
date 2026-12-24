@@ -11,8 +11,20 @@
 
 export type TransferMarkerKind = 'RCV' | 'RET' | 'ADD'
 
-/** Carried by a return document. The admin settles those in the ERP, so no PDT may receive one. */
+/**
+ * Carried by a return document. The admin settles those in the ERP, so no PDT may receive one.
+ * The ERP removes every ";" from a form field, so a document saved on an ERP screen carries the
+ * second form; every reader of a marker has to accept both.
+ */
 export const RETURN_MARKER = 'PDT|RET;'
+export const RETURN_MARKER_STRIPPED = 'PDT|RETSESS='
+
+export function isReturnNote(note: string | null | undefined): boolean {
+  return (
+    typeof note === 'string' &&
+    (note.includes(RETURN_MARKER) || note.includes(RETURN_MARKER_STRIPPED))
+  )
+}
 
 export function buildTransferMarker(
   kind: TransferMarkerKind,
@@ -23,7 +35,10 @@ export function buildTransferMarker(
 }
 
 export function hasReceiveMarker(note: string | null | undefined, sessionId: string): boolean {
-  return typeof note === 'string' && note.includes(`PDT|RCV;SESS=${sessionId};`)
+  return (
+    typeof note === 'string' &&
+    (note.includes(`PDT|RCV;SESS=${sessionId};`) || note.includes(`PDT|RCVSESS=${sessionId}DEV=`))
+  )
 }
 
 /**

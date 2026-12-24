@@ -85,6 +85,8 @@ export const posReceive = mysqlTable('pos_receive', {
   currencyId: bigint('currency_id', { mode: 'bigint' }),
   priceIncludeTax: int('price_include_tax'),
   type: int('type'),
+  // Added by StockOps (scripts/lib/pdt-columns.mjs): which PDT session wrote this document.
+  pdtSessionId: varchar('pdt_session_id', { length: 64 }),
 })
 
 export const posReceiveItem = mysqlTable('pos_receive_item', {

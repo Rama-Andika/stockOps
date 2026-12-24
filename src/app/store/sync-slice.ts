@@ -22,6 +22,8 @@ const REFRESH_CODES = [
   'TRANSFER_CLOSED',
   'TRANSFER_CHANGED',
   'TRANSFER_BLOCKED',
+  'DOCUMENT_DELETED',
+  'DOCUMENT_CANCELED',
 ]
 
 export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, get) => {

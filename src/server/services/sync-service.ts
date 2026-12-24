@@ -2,9 +2,9 @@ import { and, eq, gte, inArray, like, lte, or, sql } from 'drizzle-orm'
 import { getDb, withNamedLock, type Database } from '~/server/db/client'
 import { invalidateCache } from '~/server/db/cache'
 import { createLimiter } from '~/server/db/limiter'
+import { hasPdtColumns } from '~/server/db/pdt-columns'
 import { rowsOf } from '~/server/db/rows'
 import {
-  documentHistory,
   posItemMaster,
   posPurchase,
   posPurchaseItem,
@@ -17,8 +17,20 @@ import { addDays, toMysqlDate, toMysqlDateTime } from '~/server/db/sql-utils'
 import { serverEnv } from '~/server/env'
 import { createLogger } from '~/server/logging/logger'
 import { withReference } from '~/server/logging/public-error'
-import { checkCredentialRevocations, UNAUTHORIZED_MESSAGE } from '~/server/services/auth-service'
 import { getLocationIdsByUser } from '~/server/services/location-access'
+import {
+  authorizeDevice,
+  failedResult,
+  schemaRefusal,
+  sumExcess,
+  writeDocumentHistory,
+} from '~/server/services/push-common'
+import {
+  DOCUMENT_DELETED_MESSAGE,
+  documentCanceledMessage,
+  findSessionRefs,
+  sessionHistoryId,
+} from '~/server/services/session-record'
 import { buildNumber, buildPrefix } from '~/core/identity/doc-number'
 import { composeId, IdGenerator, maxIdForApp, minIdForApp } from '~/core/identity/ids'
 import {
@@ -27,6 +39,7 @@ import {
   extractSessionId,
   isOverReceiveMemo,
   parseOverReceiveMemo,
+  sessionNoteNeedles,
 } from '~/core/receiving/memo'
 import { resolveConvQty, type VendorItemRow } from '~/core/receiving/uom'
 import { computeHeaderFinance, computeLineFinance } from '~/core/money/receive-finance'
@@ -37,8 +50,8 @@ import { sanitizeReceiveDate } from '~/core/receiving/receive-date'
 import {
   LOCATION_FORBIDDEN_CODE,
   PULLABLE_PURCHASE_STATUS,
+  RECEIVE_STATUS_CANCELED,
   RECEIVE_STATUS_DRAFT,
-  NOTE_SESSION_PREFIX,
 } from '~/core/contracts/constants'
 import type {
   PushInput,
@@ -76,19 +89,23 @@ export const sessionLimiter = createLimiter(SYNC_MAX_CONCURRENT_SESSIONS)
 const RECEIVE_ITEM_INSERT_CHUNK = 500
 
 /**
- * How far before the start of a push the check inside the transaction still looks for a document
- * of the same session. Every session that was already stored when the push began is found by the
- * one lookup at the start of the push (findExistingReceives); what the check inside the
- * transaction must find is a document stored by ANOTHER push while this one runs. Such a document
- * has an id minted after this push began. The margin covers clocks of several processes that
- * differ by a little.
+ * How far a device clock may run ahead before the lookup by note could miss a document. The
+ * document of a session is written after the session was finalized, so the lookup only reads
+ * documents from that moment on, minus this.
  */
-const IDEMPOTENCY_WINDOW_MS = 5 * 60_000
+const NOTE_LOOKUP_SLACK_MS = 45 * 24 * 60 * 60_000
 
 type Row = Record<string, unknown>
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`)
+}
+
+/** `pos_receive.note` holds this session's marker, with or without the ";". */
+function noteOfSession(sessionId: string) {
+  return sessionNoteNeedles(sessionId).map((needle) =>
+    like(posReceive.note, `%${escapeLike(needle)}%`),
+  )
 }
 
 export interface SyncContext {
@@ -98,7 +115,6 @@ export interface SyncContext {
   pdtAppIdx: number
   receiveIdGen: IdGenerator
   itemIdGen: IdGenerator
-  docHistoryIdGen: IdGenerator
 }
 
 export interface SyncOptions {
@@ -108,28 +124,16 @@ export interface SyncOptions {
   pdtAppIdx?: number
   receiveIdGen?: IdGenerator
   itemIdGen?: IdGenerator
-  docHistoryIdGen?: IdGenerator
 }
 
 // Per-process generator registry so IDs remain monotonic & unique across calls
 // (two concurrent requests must not generate the same ID).
-const generatorRegistry = new Map<
-  number,
-  { receive: IdGenerator; item: IdGenerator; docHistory: IdGenerator }
->()
+const generatorRegistry = new Map<number, { receive: IdGenerator; item: IdGenerator }>()
 
-function generatorsFor(appIdx: number): {
-  receive: IdGenerator
-  item: IdGenerator
-  docHistory: IdGenerator
-} {
+function generatorsFor(appIdx: number): { receive: IdGenerator; item: IdGenerator } {
   let entry = generatorRegistry.get(appIdx)
   if (!entry) {
-    entry = {
-      receive: new IdGenerator(appIdx),
-      item: new IdGenerator(appIdx),
-      docHistory: new IdGenerator(appIdx),
-    }
+    entry = { receive: new IdGenerator(appIdx), item: new IdGenerator(appIdx) }
     generatorRegistry.set(appIdx, entry)
   }
   return entry
@@ -145,7 +149,6 @@ function buildContext(options: SyncOptions): SyncContext {
     pdtAppIdx,
     receiveIdGen: options.receiveIdGen ?? fallback.receive,
     itemIdGen: options.itemIdGen ?? fallback.item,
-    docHistoryIdGen: options.docHistoryIdGen ?? fallback.docHistory,
   }
 }
 
@@ -153,74 +156,78 @@ interface ExistingReceive {
   receiveId: bigint
   number: string | null
   note: string | null
+  status: string | null
 }
 
-export async function findExistingReceive(
-  db: Database,
-  sessionId: string,
-  pdtAppIdx: number,
-  // Only documents with an id from here on are looked at. The ids hold the time, so a floor close
-  // to "now" turns a scan of every PDT document into a scan of the newest few.
-  sinceId: bigint = minIdForApp(pdtAppIdx),
-): Promise<ExistingReceive | null> {
-  // Constrain lookup to PDT ID namespace (using PK index) for efficiency,
-  // then match sessionId EXACTLY in JS (avoids LIKE wildcard issues).
-  const pattern = `%${NOTE_SESSION_PREFIX}${escapeLike(sessionId)};%`
-  const rows = await db
-    .select({
-      receiveId: posReceive.receiveId,
-      number: posReceive.number,
-      note: posReceive.note,
-    })
-    .from(posReceive)
-    .where(
-      and(
-        gte(posReceive.receiveId, sinceId),
-        lte(posReceive.receiveId, maxIdForApp(pdtAppIdx)),
-        like(posReceive.note, pattern),
-      ),
-    )
-    .limit(200)
+/** A session stored before: its document, or DELETED when only its history row is left. */
+export type StoredSession = ExistingReceive | 'DELETED'
 
-  for (const row of rows) {
-    if (extractSessionId(row.note) === sessionId) {
-      return { receiveId: row.receiveId, number: row.number, note: row.note }
-    }
-  }
-  return null
+const EXISTING_COLUMNS = {
+  receiveId: posReceive.receiveId,
+  number: posReceive.number,
+  note: posReceive.note,
+  status: posReceive.status,
 }
 
 /**
- * Which of these sessions are already stored, answered with ONE scan instead of one per session.
- * The note of a document has no index, so every lookup reads all PDT documents; a push of 200
- * sessions used to mean 400 of those scans (measured on 200 thousand documents: about 5 seconds
- * for each scan, and about 5 seconds for this one query with all 200 patterns).
+ * Which of these sessions are already stored, found through the column and through the history row
+ * (src/server/services/session-record.ts). Both are primary or unique keys, so this is cheap
+ * enough to run again inside the transaction.
+ */
+export async function findStoredSessions(
+  db: Database,
+  sessionIds: string[],
+): Promise<Map<string, StoredSession>> {
+  const found = new Map<string, StoredSession>()
+  if (sessionIds.length === 0) return found
+
+  const byColumn = await db
+    .select({ ...EXISTING_COLUMNS, sessionId: posReceive.pdtSessionId })
+    .from(posReceive)
+    .where(inArray(posReceive.pdtSessionId, sessionIds))
+  for (const { sessionId, ...row } of byColumn) found.set(sessionId ?? '', row)
+
+  const refs = await findSessionRefs(
+    db,
+    sessionIds.filter((id) => !found.has(id)),
+  )
+  if (refs.size === 0) return found
+  const rows = await db
+    .select(EXISTING_COLUMNS)
+    .from(posReceive)
+    .where(inArray(posReceive.receiveId, [...refs.values()]))
+  const byId = new Map(rows.map((row) => [row.receiveId, row]))
+  for (const [sessionId, refId] of refs) found.set(sessionId, byId.get(refId) ?? 'DELETED')
+  return found
+}
+
+/**
+ * Sessions stored before the column existed carry their id only in the note. Answered with ONE
+ * scan instead of one per session: the note has no index, so the query reads every PDT document
+ * from `sinceId` on (measured on 200 thousand documents: about 5 seconds to read all of them).
  *
- * A pattern ends with ";" so an id never matches a longer one, and escapeLike keeps "%" and "_"
- * literal. The exact match is made again in JS, as in findExistingReceive.
+ * A pattern ends with what follows the id in the note, so an id never matches a longer one, and
+ * escapeLike keeps "%" and "_" literal. The exact match is made again in JS.
  */
 export async function findExistingReceives(
   db: Database,
   sessionIds: string[],
   pdtAppIdx: number,
+  // The ids hold the time, so a floor close to "now" turns a scan of every PDT document into a
+  // scan of the newest ones.
+  sinceId: bigint = minIdForApp(pdtAppIdx),
 ): Promise<Map<string, ExistingReceive>> {
   const wanted = new Set(sessionIds)
   const found = new Map<string, ExistingReceive>()
   if (wanted.size === 0) return found
 
-  const patterns = [...wanted].map((id) =>
-    like(posReceive.note, `%${NOTE_SESSION_PREFIX}${escapeLike(id)};%`),
-  )
+  const patterns = [...wanted].flatMap(noteOfSession)
   const rows = await db
-    .select({
-      receiveId: posReceive.receiveId,
-      number: posReceive.number,
-      note: posReceive.note,
-    })
+    .select(EXISTING_COLUMNS)
     .from(posReceive)
     .where(
       and(
-        gte(posReceive.receiveId, minIdForApp(pdtAppIdx)),
+        gte(posReceive.receiveId, sinceId),
         lte(posReceive.receiveId, maxIdForApp(pdtAppIdx)),
         or(...patterns),
       ),
@@ -230,10 +237,44 @@ export async function findExistingReceives(
   for (const row of rows) {
     const id = extractSessionId(row.note)
     if (id !== null && wanted.has(id) && !found.has(id)) {
-      found.set(id, { receiveId: row.receiveId, number: row.number, note: row.note })
+      found.set(id, row)
     }
   }
   return found
+}
+
+/** The oldest id a document of one of these sessions can have. */
+function noteLookupFloor(
+  sessions: readonly ReceiveSessionInput[],
+  pdtAppIdx: number,
+  now: Date,
+): bigint {
+  // Never later than now, for a device clock that is ahead; an unreadable time reads everything.
+  const earliest = Math.min(
+    now.getTime(),
+    ...sessions.map((session) => Date.parse(session.finalizedAt) || 0),
+  )
+  return composeId(pdtAppIdx, Math.max(0, earliest - NOTE_LOOKUP_SLACK_MS), 0)
+}
+
+/** The column and history first, then the note for documents older than both. */
+async function lookupSessions(
+  ctx: SyncContext,
+  sessions: readonly ReceiveSessionInput[],
+): Promise<Map<string, StoredSession>> {
+  const stored = await findStoredSessions(
+    ctx.db,
+    sessions.map((session) => session.sessionId),
+  )
+  const rest = sessions.filter((session) => !stored.has(session.sessionId))
+  const found = await findExistingReceives(
+    ctx.db,
+    rest.map((session) => session.sessionId),
+    ctx.pdtAppIdx,
+    noteLookupFloor(rest, ctx.pdtAppIdx, ctx.now()),
+  )
+  for (const [id, row] of found) stored.set(id, row)
+  return stored
 }
 
 async function readReceiveItems(db: Database, receiveId: bigint) {
@@ -255,17 +296,7 @@ function failed(
   code: NonNullable<SyncSessionResult['code']>,
   message: string,
 ): SyncSessionResult {
-  return {
-    sessionId: session.sessionId,
-    status: 'FAILED',
-    receiveId: null,
-    number: null,
-    overReceive: false,
-    excessTotal: 0,
-    lines: [],
-    code,
-    message,
-  }
+  return failedResult(session.sessionId, code, message)
 }
 
 function lineResult(clientLineId: string, evaluation: LineEvaluation, memo: string | null) {
@@ -296,7 +327,7 @@ function buildSuccessResult(
     receiveId: receiveId.toString(),
     number,
     overReceive: lines.some((line) => line.overReceive),
-    excessTotal: lines.reduce((acc, line) => acc + line.excess, 0),
+    excessTotal: sumExcess(lines),
     lines,
     code,
     message,
@@ -334,6 +365,21 @@ async function buildReplayResult(
     'IDEMPOTENT_REPLAY',
     'Sesi sudah pernah diproses; tidak ada dokumen ganda.',
   )
+}
+
+/** The answer for a session that was stored before: nothing is written again. */
+async function answerStored(
+  db: Database,
+  session: ReceiveSessionInput,
+  stored: StoredSession,
+): Promise<SyncSessionResult> {
+  if (stored === 'DELETED') {
+    return failed(session, 'DOCUMENT_DELETED', DOCUMENT_DELETED_MESSAGE)
+  }
+  if (stored.status === RECEIVE_STATUS_CANCELED) {
+    return failed(session, 'DOCUMENT_CANCELED', documentCanceledMessage(stored.number))
+  }
+  return buildReplayResult(db, session, stored)
 }
 
 async function resolveServerConv(
@@ -434,6 +480,12 @@ async function readAlreadyReceived(db: Database, purchaseItemIds: bigint[], item
       and(
         inArray(posReceiveItem.purchaseItemId, purchaseItemIds),
         inArray(posReceiveItem.itemMasterId, itemIds),
+        // A cancelled document did not bring the goods in, see RECEIVE_STATUS_CANCELED.
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${posReceive}
+          WHERE ${posReceive.receiveId} = ${posReceiveItem.receiveId}
+            AND ${posReceive.status} = ${RECEIVE_STATUS_CANCELED}
+        )`,
       ),
     )
     .groupBy(posReceiveItem.purchaseItemId)
@@ -623,7 +675,6 @@ async function writeReceiveDocument(
   ctx: SyncContext,
   session: ReceiveSessionInput,
   plan: SessionPlan,
-  idempotencyFloorId: bigint,
 ): Promise<SyncSessionResult> {
   const {
     purchase,
@@ -641,14 +692,11 @@ async function writeReceiveDocument(
 
   return withNamedLock(DOCUMENT_LOCK, async () =>
     ctx.db.transaction(async (tx) => {
-      // Re-check idempotency inside the lock.
-      const existingInTx = await findExistingReceive(
-        tx,
+      // Re-check inside the lock: another push may have stored this session meanwhile.
+      const storedMeanwhile = (await findStoredSessions(tx, [session.sessionId])).get(
         session.sessionId,
-        ctx.pdtAppIdx,
-        idempotencyFloorId,
       )
-      if (existingInTx) return buildReplayResult(tx, session, existingInTx)
+      if (storedMeanwhile) return answerStored(tx, session, storedMeanwhile)
 
       // Counted HERE, under the lock and inside the transaction, never earlier: every document
       // written before this one is committed by now, so it is part of the total.
@@ -718,18 +766,22 @@ async function writeReceiveDocument(
         type: 1,
         priceIncludeTax: purchase.priceIncludeTax ?? 0,
         createdAt: sanitized.value,
+        pdtSessionId: session.sessionId,
       })
 
       // Document history for admin system: new incoming receipt created from PDT.
-      await tx.insert(documentHistory).values({
-        documentHistoryId: ctx.docHistoryIdGen.next(),
-        type: 2,
-        userId: BigInt(session.userId),
-        employeeId: BigInt(0),
-        description: `New incoming document ${number} created from PDT device ${session.deviceId}.`,
-        refId: receiveId,
-        date: toMysqlDateTime(now),
-      })
+      await writeDocumentHistory(
+        tx,
+        ctx.pdtAppIdx,
+        {
+          type: 2,
+          userId: BigInt(session.userId),
+          description: `New incoming document ${number} created from PDT device ${session.deviceId}.`,
+          refId: receiveId,
+          date: toMysqlDateTime(now),
+        },
+        sessionHistoryId(session.sessionId),
+      )
 
       const vendorItemRows = await resolveServerConv(tx, vendorId, itemIds)
 
@@ -839,24 +891,23 @@ async function writeReceiveDocument(
 async function processSession(
   ctx: SyncContext,
   session: ReceiveSessionInput,
-  alreadyStored: ExistingReceive | null,
-  idempotencyFloorId: bigint,
+  alreadyStored: StoredSession | null,
   accessByUser: ReadonlyMap<string, readonly string[]>,
 ): Promise<SyncSessionResult> {
   const sessionLockName = `stockops:sess:${session.sessionId}`
 
   return withNamedLock(sessionLockName, async () => {
     // 1) Has this session already been stored? A device whose answer never arrived retries the
-    //    same session, so the session marker in pos_receive.note is looked up first and the
-    //    existing document replayed. `alreadyStored` is the answer of the one lookup that
-    //    syncPush made for the whole push. A session stored by another push after that lookup is
-    //    found by the check inside the transaction in writeReceiveDocument.
-    if (alreadyStored) return buildReplayResult(ctx.db, session, alreadyStored)
+    //    same session, so it is looked up first and the existing document replayed (or refused,
+    //    when the admin has cancelled or deleted it since). `alreadyStored` is the answer of the
+    //    one lookup that syncPush made for the whole push. A session stored by another push after
+    //    that lookup is found by the check inside the transaction in writeReceiveDocument.
+    if (alreadyStored) return answerStored(ctx.db, session, alreadyStored)
 
     const planned = await planSession(ctx, session, accessByUser)
     if (!planned.ok) return planned.result
 
-    return writeReceiveDocument(ctx, session, planned.plan, idempotencyFloorId)
+    return writeReceiveDocument(ctx, session, planned.plan)
   })
 }
 
@@ -873,47 +924,16 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
   const startedAt = Date.now()
   const ctx = buildContext(options)
 
-  // Revocation check first, for every credential cached on the device — not just the sender.
-  const revoked = await checkCredentialRevocations(input.credentials, ctx.db)
-
-  // Device authentication: at least one cached credential must still be valid.
-  // Sessions of a user whose own credential was revoked are still accepted (the goods
-  // were physically received), as long as the device itself is trusted.
-  const revokedIds = new Set(revoked.map((entry) => entry.userId))
-  const deviceAuthorized = input.credentials.some(
-    (credential) => !revokedIds.has(credential.userId),
-  )
-  if (!deviceAuthorized) {
-    log.warn(
-      { deviceId: input.deviceId, sessions: input.sessions.length },
-      'perangkat tidak berwenang',
-    )
-    return {
-      results: input.sessions.map((session) =>
-        failed(session, 'UNAUTHORIZED', UNAUTHORIZED_MESSAGE),
-      ),
-      revoked,
-      serverTime: new Date().toISOString(),
-    }
-  }
+  const { revoked, refusal } = await authorizeDevice(input, ctx.db)
+  if (refusal) return refusal
+  if (!(await hasPdtColumns(ctx.db))) return schemaRefusal(input.sessions, revoked)
 
   // One lookup for every session of the push. A failure here fails the whole push, on purpose:
   // carrying on without it would store a session twice. It stands in the same line as the
-  // sessions: it is a scan of seconds on a big history, and a dozen pushes at the same moment
-  // would otherwise run a dozen scans at once and hold most of the pool.
-  const lookup = await sessionLimiter.run(() =>
-    findExistingReceives(
-      ctx.db,
-      input.sessions.map((session) => session.sessionId),
-      ctx.pdtAppIdx,
-    ),
-  )
+  // sessions: the note part can be a scan of seconds (a session finalized long ago), and a dozen
+  // pushes at the same moment would otherwise run a dozen scans at once and hold most of the pool.
+  const lookup = await sessionLimiter.run(() => lookupSessions(ctx, input.sessions))
   const alreadyStored = lookup.value
-  const idempotencyFloorId = composeId(
-    ctx.pdtAppIdx,
-    Math.max(0, startedAt - IDEMPOTENCY_WINDOW_MS),
-    0,
-  )
 
   // One lookup for the owners of every session that is not stored yet. Sessions already stored
   // never reach the access check (they answer as replays), so their owners are not even looked up.
@@ -931,13 +951,7 @@ export async function syncPush(input: PushInput, options: SyncOptions = {}): Pro
   for (const session of input.sessions) {
     try {
       const ran = await sessionLimiter.run(() =>
-        processSession(
-          ctx,
-          session,
-          alreadyStored.get(session.sessionId) ?? null,
-          idempotencyFloorId,
-          accessByUser,
-        ),
+        processSession(ctx, session, alreadyStored.get(session.sessionId) ?? null, accessByUser),
       )
       const result = ran.value
       waitedMs += ran.waitedMs

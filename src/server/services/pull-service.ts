@@ -14,9 +14,14 @@ import {
   readTransferItems,
   readTransitRows,
 } from '~/server/services/transfer-stock'
+import { hasPdtColumns } from '~/server/db/pdt-columns'
 import { normalizeLocationIds } from '~/core/access/location-ids'
-import { RETURN_MARKER } from '~/core/transfer/note'
-import { PULLABLE_PURCHASE_STATUS, TRANSFER_STATUS_IN_TRANSIT } from '~/core/contracts/constants'
+import { RETURN_MARKER, RETURN_MARKER_STRIPPED } from '~/core/transfer/note'
+import {
+  PULLABLE_PURCHASE_STATUS,
+  RECEIVE_STATUS_CANCELED,
+  TRANSFER_STATUS_IN_TRANSIT,
+} from '~/core/contracts/constants'
 import type { PullCell, PullInput, PullKind, PullResult } from '~/core/contracts/schemas'
 
 const RECEIVED_AGGREGATE_CACHE_KEY = 'receivedAggregate'
@@ -83,6 +88,11 @@ export async function getReceivedAggregate(db: Database = getDb()): Promise<Map<
         SELECT purchase_item_id, SUM(qty) AS received_qty
         FROM pos_receive_item
         WHERE purchase_item_id <> 0
+          AND NOT EXISTS (
+            SELECT 1 FROM pos_receive r
+            WHERE r.receive_id = pos_receive_item.receive_id
+              AND r.status = ${RECEIVE_STATUS_CANCELED}
+          )
           AND item_master_id IN (
             SELECT pi.item_master_id
             FROM pos_purchase_item pi
@@ -207,15 +217,20 @@ async function loadItems(db: Database, page: Page): Promise<Chunk> {
   return { rows, total }
 }
 
-/** A return is left out: receiving it short would only create a return of the return. */
-const receivableTransfer = (scope: PullScope) => sql`
+/**
+ * A return is left out: receiving it short would only create a return of the return. It is told by
+ * the StockOps column where that exists, and by its note for documents older than the column.
+ */
+const receivableTransfer = (scope: PullScope, hasColumns: boolean) => sql`
   t.status = ${TRANSFER_STATUS_IN_TRANSIT} AND ${inLocations(scope, 't.to_location_id')}
   AND COALESCE(t.note, '') NOT LIKE ${`%${RETURN_MARKER}%`}
+  AND COALESCE(t.note, '') NOT LIKE ${`%${RETURN_MARKER_STRIPPED}%`}
+  ${hasColumns ? sql`AND COALESCE(t.pdt_doc_type, '') <> 'RET'` : sql``}
 `
 
 async function loadTransfers(db: Database, page: Page, scope: PullScope): Promise<Chunk> {
   if (scope.locationIds.length === 0) return { rows: [], total: 0 }
-  const where = receivableTransfer(scope)
+  const where = receivableTransfer(scope, await hasPdtColumns(db))
   const rows = rowsOf<Row>(
     await db.execute(sql`
       SELECT t.transfer_id, t.number, t.date AS transfer_date, t.to_location_id,
@@ -248,11 +263,12 @@ async function loadTransfers(db: Database, page: Page, scope: PullScope): Promis
 
 async function loadTransferItems(db: Database, page: Page, scope: PullScope): Promise<Chunk> {
   if (scope.locationIds.length === 0) return { rows: [], total: 0 }
+  const hasColumns = await hasPdtColumns(db)
   const from = sql`
     FROM pos_transfer_item ti
     JOIN pos_transfer t ON t.transfer_id = ti.transfer_id
     LEFT JOIN pos_item_master i ON i.item_master_id = ti.item_master_id
-    WHERE ${receivableTransfer(scope)}
+    WHERE ${receivableTransfer(scope, hasColumns)}
   `
   const rows = rowsOf<Row>(
     await db.execute(sql`

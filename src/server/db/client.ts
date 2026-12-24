@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import mysql from 'mysql2/promise'
 import { drizzle, type MySql2Database } from 'drizzle-orm/mysql2'
 import type { RowDataPacket } from 'mysql2/promise'
@@ -84,12 +85,22 @@ export async function closeDb(): Promise<void> {
 }
 
 /**
+ * Lock names are shared by the whole database SERVER, not by one database: without the database in
+ * the name, another tenant (or staging next to production) would block this one. Hashed because
+ * MySQL 5.7 allows at most 64 characters.
+ */
+export function serverLockName(name: string, database: string = serverEnv.database): string {
+  return `stockops:${createHash('sha1').update(`${database}\n${name}`).digest('hex')}`
+}
+
+/**
  * MySQL named lock (GET_LOCK) to serialize critical sections:
  * - document numbers (counter) across processes/instances
  * - a single session so it is not processed concurrently twice (idempotency)
  *
  * GET_LOCK is global per lock name, so it is safe even if its connection differs
- * from the transaction connection.
+ * from the transaction connection. The name is put through `serverLockName` here, so callers pass a
+ * short readable name.
  */
 export async function withNamedLock<T>(
   name: string,
@@ -97,9 +108,10 @@ export async function withNamedLock<T>(
   timeoutSeconds = 10,
 ): Promise<T> {
   const connection = await getPool().getConnection()
+  const serverName = serverLockName(name)
   try {
     const [rows] = await connection.query<RowDataPacket[]>('SELECT GET_LOCK(?, ?) AS acquired', [
-      name,
+      serverName,
       timeoutSeconds,
     ])
     const acquired = rows[0]?.acquired
@@ -109,7 +121,7 @@ export async function withNamedLock<T>(
     return await fn()
   } finally {
     try {
-      await connection.query('SELECT RELEASE_LOCK(?)', [name])
+      await connection.query('SELECT RELEASE_LOCK(?)', [serverName])
     } finally {
       connection.release()
     }

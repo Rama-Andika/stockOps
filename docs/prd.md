@@ -357,6 +357,7 @@ Setiap kebutuhan fungsional diberi ID `FR-<fitur>.<nomor>` dan ditulis dalam ben
 - Jika pengiriman yang sama terulang (misal koneksi putus lalu dicoba lagi), server **tidak membuat dokumen ganda**.
 - Server mengenali kiriman ulang berdasarkan ID sementara/ID resmi yang sudah pernah diproses.
 - Hasilnya tetap satu dokumen `pos_receive` per sesi.
+- Dokumen yang sudah dibatalkan atau dihapus admin tidak dibuat ulang; perangkat menerima penolakan permanen beserta alasannya (`DOCUMENT_CANCELED`, `DOCUMENT_DELETED`).
 
 #### FR-5.4 — Validasi kuantitas di server
 **Cerita pengguna:** Sebagai pemilik bisnis, saya ingin validasi jumlah diterima vs dipesan dihitung terpusat, sehingga semua device konsisten.
@@ -494,13 +495,14 @@ Setiap kebutuhan fungsional diberi ID `FR-<fitur>.<nomor>` dan ditulis dalam ben
 
 - **FR-9.1** Daftar dokumen punya dua tab, "PO" dan "Transfer". Tab Transfer berisi dokumen `pos_transfer` berstatus `IN TRANSIT` yang `to_location_id`-nya termasuk lokasi user. Pemindaian, pemilihan manual, jeda, dan kerja offline sama seperti PO.
 - **FR-9.2** Qty dihitung dalam satuan stok barang. Barang di luar dokumen ditolak saat scan.
-- **FR-9.3** Sebelum mengirim, layar review menampilkan selisih per item dan dokumen yang akan dibuat; operator boleh menambah catatan. Tidak ada nomor invoice/DO dan tanggal kedaluwarsa.
+- **FR-9.3** Sebelum mengirim, layar review menampilkan selisih per item dan dokumen yang akan dibuat; operator boleh menambah catatan. Bila ada selisih, operator harus mencentang bahwa sudah menghitung ulang. Tidak ada nomor invoice/DO dan tanggal kedaluwarsa.
 - **FR-9.4** Saat diterima server, dokumen asli menjadi `APPROVED`, `qty_approve` = qty hasil scan (maksimal `qty`), `qty` tidak diubah, stok dipindahkan dari lokasi transit ke lokasi tujuan, dan riwayat dokumen dicatat (§12.12).
 - **FR-9.5** Qty kurang: dibuat dokumen retur berstatus `IN TRANSIT` dari penerima ke pengirim sebanyak selisihnya, diselesaikan admin di ERP. Dokumen retur tidak diunduh PDT mana pun dan ditolak bila tetap dikirim.
 - **FR-9.6** Qty lebih: dibuat dokumen tambahan berstatus `APPROVED` searah dokumen asli sebanyak selisihnya.
 - **FR-9.7** Dokumen tanpa stok transit yang cocok tampil terkunci ("Urus di ERP").
 - **FR-9.8** Bila admin mengubah isi dokumen setelah operator menghitung, tidak ada yang ditulis; sesi kembali ke status berjalan dengan hasil scan utuh. Baris barang yang sudah dihapus dari dokumen harus dihapus operator sebelum bisa dikirim lagi.
 - **FR-9.9** Daftar di layar Penerimaan bisa disaring Semua / PO / Transfer; peringatan dan hitungan di atasnya tetap mencakup semua dokumen.
+- **FR-9.10** Bila tidak ada barang sama sekali yang datang, operator dapat mengirim tanpa scan dengan mencentang "Tidak ada barang diterima" dan mengisi alasan. Seluruh dokumen menjadi retur.
 
 ---
 
@@ -529,7 +531,7 @@ komentar di kode tidak menyebut ID aturan, melainkan menjelaskan aturannya sendi
 | BR-15 | Sesi yang sudah tersinkron menjadi **read-only** di device. | `src/data/local-repo.ts` (`markSynced`), `src/features/receiving/logic/session-owner.ts` (`canEditSession`) |
 | BR-16 | Data master & PO diunduh **penuh** saat login pertama + tombol unduh ulang manual. Tidak menggunakan sinkronisasi inkremental berbasis kolom `last_update`. | `src/features/sync/engine.ts` (`pullAllData`), `src/core/contracts/constants.ts` (`MASTER_DATA_STALE_HOURS`) |
 | BR-17 | Skema ID sistem admin tetap dihormati: aplikasi PDT menggunakan **index aplikasi (appIdx) tersendiri** yang direservasi khusus agar ID tidak bertabrakan dengan ID buatan website admin. | `src/core/identity/ids.ts`, `src/server/env.ts` (`assertDistinctAppIdx`) |
-| BR-18 | Aplikasi **tidak mengubah schema database admin**; hanya membaca dan menulis tabel yang sudah ada. | `src/server/db/schema.ts` (mirror DDL, tanpa migrasi), `src/core/receiving/memo.ts` (state menumpang kolom teks) |
+| BR-18 | Aplikasi tidak mengubah schema database admin, **kecuali** tiga kolom penanda (`pos_receive.pdt_session_id`, `pos_transfer.pdt_session_id`, `pos_transfer.pdt_doc_type`) dan dua indeks uniknya, yang ditambahkan server saat menyala. Selama belum ada, tidak ada dokumen yang ditulis. | `scripts/lib/pdt-columns.mjs`, `scripts/sql/stockops-columns.sql`, `src/server/db/pdt-columns.ts`, `src/server/db/schema.ts` |
 | BR-19 | Perubahan `login_id` atau `password` pada `sysuser` wajib dicabut dari semua device pada **kesempatan sinkronisasi berikutnya**. Deteksi dilakukan dengan membandingkan `login_id` dan fingerprint password (HMAC dengan kunci rahasia di server, bukan password plaintext) di sisi server; pencabutan berlaku untuk **semua user yang ter-cache** di tiap device. Aturan ini melengkapi BR-10: BR-10 = batas maksimum offline, BR-19 = pencabutan lebih cepat begitu device online. | `src/server/crypto/credentials.ts`, `src/server/services/auth-service.ts` (`checkCredentialRevocations`), `src/data/local-repo.ts` (`removeCredentialsForUsers`) |
 | BR-20 | Sesi yang ditolak server karena tidak punya akses lokasi (`LOCATION_FORBIDDEN`) **bukan** penolakan permanen: sesi tetap `FAILED` dengan baris scan utuh, ditempatkan di urutan paling belakang antrean kirim, dilewati auto-sync selama jeda 15 menit (sync manual mengabaikan jeda), dan hanya pemilik sesi yang boleh membuangnya dari perangkat. | `src/core/contracts/constants.ts` (`LOCATION_FORBIDDEN_CODE`, `ACCESS_RETRY_BACKOFF_MS`), `src/data/local-repo.ts` (`outboxSessions`, `markFailed`), `src/features/receiving/cockpit/session-cockpit.tsx` |
 | BR-21 | Kolom `pos_receive_item.expired_date` mengikuti tiga keadaan yang tidak boleh dicampur. Baris dari aplikasi lama yang tidak mengirim field `expiredDate` ditulis **tanggal penerimaan** (perilaku sebelum fitur ini). `expiredDate: null` ditulis **NULL**: operator sengaja mengosongkan atau tidak pernah mengisi, karena `finalizeSession` mengubah setiap "belum diputuskan" menjadi `null` saat sesi ditutup. Tanggal nyata ditulis apa adanya, **juga bila sudah lewat** (penolakan tanggal lewat hanya di perangkat). Teks yang bukan tanggal nyata ditulis NULL dan dicatat di log server; server tidak pernah menolak sesi atau push karena tanggal. `expired_check_status` dan `expired_check_id` tetap `0`. | `src/core/receiving/expired-date.ts` (`resolveExpiredDateForWrite`), `src/server/services/sync-service.ts` (`writeReceiveDocument`), `src/data/local-repo.ts` (`finalizeSession`), `src/features/sync/engine.ts` (`buildSessionPayload`), `src/features/receiving/review/session-review.tsx`, `src/features/receiving/review/expired-date-field.tsx` |
@@ -538,6 +540,9 @@ komentar di kode tidak menyebut ID aturan, melainkan menjelaskan aturannya sendi
 | BR-24 | Penerimaan transfer menulis `pos_stock` sendiri, dalam satu transaksi dengan dokumennya. | `src/server/services/transfer-sync-service.ts` (`copyStockRow`) |
 | BR-25 | Dokumen transfer tanpa baris stok transit yang cocok tidak bisa diterima. | `src/server/services/transfer-stock.ts` (`isStockComplete`) |
 | BR-26 | Isi dokumen yang dikonfirmasi operator harus sama dengan isi dokumen saat diterima server. | `src/data/local-repo.ts` (`finalizeSession`, `reopenSession`), `src/server/services/transfer-sync-service.ts` |
+| BR-27 | Dokumen penerimaan berstatus `CANCELED` tidak dihitung sebagai sudah diterima. | `src/server/services/pull-service.ts` (`getReceivedAggregate`), `src/server/services/sync-service.ts` (`readAlreadyReceived`) |
+| BR-28 | Sesi transfer tanpa baris hanya diterima dengan pernyataan "tidak ada barang" dan alasan. | `src/core/contracts/schemas.ts` (`transferSessionInputSchema`), `src/data/local-repo.ts` (`finalizeSession`) |
+| BR-29 | Qty satu baris maksimal 100.000 dan tidak boleh membulat menjadi 0, lewat jalan mana pun diisinya. | `src/features/receiving/scanning.ts` (`qtyRejection`) |
 
 ---
 
@@ -592,6 +597,7 @@ Aplikasi membaca/menulis tabel-tabel yang sudah ada di database admin. Ringkasan
 | `number`, `counter`, `prefix_number` | Nomor resmi `IN+MMYY+0001` — **dibuat server saat sync**. |
 | `status` | Selalu `DRAFT` dari aplikasi PDT. |
 | `purchase_id` | PO yang dirujuk. |
+| `pdt_session_id` | Kolom StockOps: UUID sesi yang membuat dokumen (unik). |
 | `vendor_id`, `location_id`, `user_id` | Mengikuti PO / user yang login. |
 | `invoice_number`, `do_number` | **Wajib**, diinput manual di device. |
 | `date`, `due_date` | Tanggal penerimaan & jatuh tempo. |
@@ -722,7 +728,7 @@ Sumber izin akses lokasi per user dari sistem admin. Aplikasi hanya membaca:
 
 ### 12.14 `pos_transfer`, `pos_transfer_item`, `pos_stock`, `pos_location`
 
-- `pos_transfer`: dibaca; saat diterima ditulis `status`, `approval_1`, `approval_1_date`, `date`, `note`. Dokumen selisih disisipkan dengan `approval_3` = user (pengirim), nomor `<kode lokasi asal><MMYY><NNNN>`.
+- `pos_transfer`: dibaca; saat diterima ditulis `status`, `approval_1`, `approval_1_date`, `date`, `note`, serta kolom StockOps `pdt_session_id` (UUID sesi) dan `pdt_doc_type` (`RCV` dokumen yang diterima, `RET` retur, `ADD` tambahan). Dokumen selisih disisipkan dengan `approval_3` = user (pengirim), nomor `<kode lokasi asal><MMYY><NNNN>`.
 - `pos_transfer_item`: `qty` = qty kirim, `qty_approve` = qty diterima.
 - `pos_stock`: `type` 2 = keluar (`in_out` -1), 3 = masuk (`in_out` 1). Saat kirim, ERP memindahkan stok ke lokasi bertipe `In Transit`; saat terima, aplikasi memindahkannya ke lokasi tujuan dengan menyalin baris transit (barang, satuan, harga tetap).
 - `pos_location`: `code` dipakai untuk nomor dokumen; `type` = `In Transit` menandai lokasi transit.
@@ -814,6 +820,7 @@ Produk dianggap selesai bila semua terpenuhi:
 | 1.6 | 2 Desember 2026 | Akses lokasi per user: menambahkan FR-3.4, menulis ulang BR-13 dan menambahkan BR-20, serta mendokumentasikan tabel `segment*`, `locations`, dan `userLocations`. |
 | 1.7 | 9 Desember 2026 | Menambahkan FR-4.9 dan BR-21: tanggal kedaluwarsa opsional per baris di layar review, validasi di perangkat, dan tiga keadaan nilai `expired_date` di server. |
 | 1.8 | 24 Desember 2026 | Penerimaan dari dokumen transfer: menambahkan F9 (FR-9.1–9.8), BR-22 s.d. BR-26, dan §12.14. |
+| 1.9 | 24 Desember 2026 | Anti-duplikasi lewat kolom StockOps dan riwayat dokumen (BR-18, FR-5.3), dokumen batal tidak dihitung (BR-27), konfirmasi selisih dan "tidak ada barang diterima" (FR-9.3, FR-9.10, BR-28), batas qty (BR-29). |
 
 
 ---

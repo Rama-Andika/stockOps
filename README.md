@@ -68,8 +68,9 @@ npm start              # http://localhost:3000 (https bila TLS_CERT_FILE & TLS_K
 
 Menghapus data demo: `npm run db:seed:clean`.
 
-> **Catatan DB:** `.env` menunjuk database `demo`. Aplikasi **tidak mengubah struktur
-> (schema)** tabel admin (BR-18) — hanya membaca/menulis baris pada tabel yang sudah ada.
+> **Catatan DB:** `.env` menunjuk database `demo`. Satu-satunya perubahan struktur pada tabel admin
+> (BR-18) adalah tiga kolom dan dua indeks unik milik StockOps (bagian 3.4); selebihnya aplikasi
+> hanya membaca dan menulis baris.
 > Seluruh test otomatis memakai schema terpisah `stockops_test` dan **tidak menyentuh `demo`**.
 
 ---
@@ -85,6 +86,7 @@ Menghapus data demo: `npm run db:seed:clean`.
 | `npm run test:coverage` | Test + laporan cakupan. |
 | `npm run db:test:setup` / `db:test:teardown` | Buat/hapus schema uji `stockops_test`. |
 | `npm run db:seed` / `npm run db:seed:clean` | Pasang/hapus data demo pada DB `demo`. |
+| `npm run db:columns` | Pasang kolom StockOps pada database di `.env`. `npm start` melakukannya sendiri; `npm run dev` tidak. |
 | `npm run perf:probe` | Hanya DB pengembangan: isi riwayat tiruan lalu cetak waktu push dan unduhan; `-- --clean` menghapusnya (bagian 6.5). |
 
 ---
@@ -190,16 +192,20 @@ Prinsip yang dijaga: **server adalah sumber kebenaran** (P-2), **idempoten** (P-
 
 | Celah pada dokumen | Keputusan implementasi |
 | --- | --- |
-| Idempotensi tanpa ubah schema | UUID sesi disimpan pada kolom **`pos_receive.note`** dengan konvensi `PDT\|SESS=<uuid>;DEV=…;USR=…`, lalu dicari pada rentang ID namespace PDT (pakai PK) dan dicocokkan **persis**. Aman dikirim ulang (FR-5.3). |
+| Anti-duplikasi (idempotensi) | UUID sesi disimpan di kolom **`pdt_session_id`** (indeks unik) dan pada satu baris `document_history` yang ID-nya dihitung dari UUID itu, sehingga dokumen yang dihapus admin tidak dibuat ulang. Dokumen lama dikenali dari `note` (`PDT\|SESS=<uuid>;DEV=…;USR=…`, juga bila `;` dibuang ERP). Aman dikirim ulang (FR-5.3). |
 | Penandaan over-receive | Kolom **`pos_receive_item.memo`** (varchar 120) dengan konvensi `PDT\|OVER;ORD=…;TOT=…;EXC=…` (FR-6.2). |
 | Jam device salah | Tanggal penerimaan device disanitasi: bila di masa depan (>1 hari) atau terlalu lampau (>45 hari), dipakai waktu server (fungsi `sanitizeReceiveDate`). |
 | Aturan pembatalan sesi final | Sesi yang belum difinalisasi boleh dibatalkan (hapus lokal). Sesi final belum tersinkron tidak dihapus otomatis. |
 | Pencarian saat barcode rusak (B-4) | Selain `barcode`/`barcode_2`/`barcode_3`, pencarian juga mencocokkan kolom `code` barang. |
 | Barcode ganda antar baris PO | Jika satu barang muncul di lebih dari satu baris PO, dicocokkan ke baris pertama yang ditemukan. |
 
-### 3.4 Kepatuhan tanpa mengubah schema
+### 3.4 Perubahan schema yang dibatasi
 
-Definisi tabel pada `src/server/db/schema.ts` **meniru DDL admin** (hanya kolom yang
+Server menambahkan sendiri saat menyala (`scripts/lib/pdt-columns.mjs`): `pos_receive.pdt_session_id`,
+`pos_transfer.pdt_session_id`, `pos_transfer.pdt_doc_type`, dan satu indeks unik pada masing-masing
+`pdt_session_id`. ERP menulis dengan daftar kolomnya sendiri, jadi kolom ini tidak dibaca maupun
+ditimpa olehnya. Selama kolom belum ada, semua kiriman ditahan di perangkat
+(`SCHEMA_NOT_READY`) dan tidak ada yang ditulis. Tidak ada perubahan lain: definisi tabel pada `src/server/db/schema.ts` **meniru DDL admin** (hanya kolom yang
 dipakai; kolom lain mengikuti default database). Tidak ada migrasi/Drizzle Kit yang
 dijalankan terhadap `demo`. Pembuatan schema uji menyalin DDL asli via `SHOW CREATE TABLE`
 lalu melepas foreign key agar tidak bergantung tabel lain.
@@ -523,6 +529,8 @@ output tidak dirotasi oleh aplikasi.
 ### 6.5 Beban sinkron, batas login, dan indeks
 
 **Banyak PDT mengirim bersamaan.** Satu sesi penerimaan memegang 3 koneksi database selama berjalan (dua kunci bernama dan satu transaksi), dan pool berisi 15 koneksi. Karena itu sesi diproses paling banyak 3 sekaligus per proses; sesi lain mengantre, lebih lambat tetapi tidak gagal. Tanpa antrean, 8 push bersamaan memakan 20 detik dan separuhnya gagal, dan 12 push bersamaan gagal semua. Satu server MariaDB yang dipakai beberapa tenant harus punya `max_connections` di atas jumlah tenant x 15 (periksa dengan `SHOW VARIABLES LIKE 'max_connections'`). Baris log `push selesai` memuat `durationMs` (lama satu push) dan `waitedMs` (lama sesinya mengantre); ukuran satu push (sampai 200 sesi) baru diturunkan bila angka itu dari push nyata mendekati batas waktu nginx.
+
+**Satu dokumen besar.** Penerimaan transfer menulis stok secara berkelompok (500 baris per perintah). Terukur 5000 baris dengan semua barang berselisih: sekitar 4,5 detik di MariaDB 10.4 dan 2 detik di MySQL 5.7, sebelumnya 29 dan 44 detik, di atas batas tunggu 30 detik perangkat.
 
 **Riwayat yang besar.** Tabel `pos_receive` dan `pos_receive_item` menyimpan seluruh riwayat penerimaan perusahaan, dan dua kueri sinkron membacanya tanpa indeks. Aplikasi tetap benar tanpa indeks, hanya lebih lambat; dua indeks yang disiapkan di `scripts/sql/stockops-indexes.sql` mempercepatnya (jumlah sudah-diterima 4 detik menjadi 4 milidetik, nomor urut dokumen 0,4 detik menjadi 1 milidetik). Indeks dibuat **dengan tangan oleh owner atau DBA ERP, tidak pernah oleh aplikasi**: kirim dulu `stockops-indexes-check.sql` (hanya membaca; angka terakhirnya harus 0), jalankan `stockops-indexes.sql`, dan simpan `stockops-indexes-rollback.sql` untuk membatalkan. Yang perlu diminta ke DBA ada di [docs/deploy.md](docs/deploy.md).
 

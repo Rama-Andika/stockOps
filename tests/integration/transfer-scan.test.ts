@@ -4,6 +4,7 @@ import { StockOpsDb } from '~/data/local-db'
 import { LocalRepository } from '~/data/local-repo'
 import { addScannedItem } from '~/features/receiving/scanning'
 import { toTransferDocuments } from '~/features/sync/transfer-rows'
+import { buildTransferPayloads } from '~/features/sync/engine'
 
 /** Scan pada dokumen transfer: satuan stok, tanpa konversi vendor, barang asing ditolak. */
 
@@ -75,5 +76,36 @@ describe('scan transfer', () => {
       ok: false,
       message: '"BARANG A-2" bukan bagian dari dokumen transfer ini.',
     })
+  })
+})
+
+describe('transfer tanpa barang yang datang', () => {
+  const finalize = (input: { transferNote?: string; nothingReceived?: boolean }) =>
+    repo.finalizeSession(sessionId, {
+      invoiceNumber: '',
+      doNumber: '',
+      receiveDate: '2025-10-25 08:00:00',
+      ...input,
+    })
+
+  it('tanpa pernyataan dan alasan tidak bisa diselesaikan', async () => {
+    await expect(finalize({})).rejects.toThrow('Belum ada item')
+    await expect(finalize({ nothingReceived: true, transferNote: ' ' })).rejects.toThrow(
+      'Belum ada item',
+    )
+  })
+
+  it('dengan keduanya masuk antrean dan dikirim sebagai daftar kosong', async () => {
+    const finalized = await finalize({ nothingReceived: true, transferNote: 'truk kosong' })
+
+    const [payload] = await buildTransferPayloads(repo, [finalized!])
+    expect(payload).toMatchObject({ lines: [], nothingReceived: true, note: 'truk kosong' })
+  })
+
+  it('tandanya hilang saat sesi dibuka lagi', async () => {
+    await finalize({ nothingReceived: true, transferNote: 'truk kosong' })
+    await repo.reopenSession(sessionId, 'Dokumen diubah', 'TRANSFER_CHANGED')
+
+    expect((await repo.getSession(sessionId))?.nothingReceived).toBeUndefined()
   })
 })

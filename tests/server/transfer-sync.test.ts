@@ -1,10 +1,14 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { sql } from 'drizzle-orm'
-import { closeDb, getDb } from '~/server/db/client'
+import { closeDb, getDb, withNamedLock } from '~/server/db/client'
 import { syncTransferPush } from '~/server/services/transfer-sync-service'
 import { pullChunk } from '~/server/services/pull-service'
 import { computeFingerprint } from '~/server/crypto/credentials'
-import type { TransferPushInput, TransferSessionInput } from '~/core/contracts/schemas'
+import {
+  transferSessionInputSchema,
+  type TransferPushInput,
+  type TransferSessionInput,
+} from '~/core/contracts/schemas'
 import {
   CREDENTIALS,
   FIXTURE,
@@ -149,6 +153,70 @@ describe('terima transfer: qty pas', () => {
     expect(await countRows('pos_stock')).toBe(8)
   })
 
+  it('dokumen lama tanpa kolom tetap dikenali setelah ERP membuang ";"', async () => {
+    await push(session())
+    await getDb().execute(
+      sql`UPDATE pos_transfer SET note = REPLACE(note, ';', ''), pdt_session_id = NULL`,
+    )
+    await getDb().execute(sql`DELETE FROM document_history`)
+
+    const again = await push(session())
+
+    expect(again).toMatchObject({ status: 'SYNCED', code: 'IDEMPOTENT_REPLAY' })
+    expect(await countRows('pos_stock')).toBe(8)
+  })
+
+  it('tanpa selisih tidak menunggu kunci penomoran', async () => {
+    const result = await withNamedLock('stockops:trfdoc', () => push(session()))
+
+    expect(result).toMatchObject({ status: 'SYNCED', code: 'OK' })
+  })
+
+  it('kirim ulang dikenali walau admin mengganti isi catatan', async () => {
+    await push(session())
+    await getDb().execute(sql`UPDATE pos_transfer SET note = 'diubah admin'`)
+
+    expect((await push(session())).code).toBe('IDEMPOTENT_REPLAY')
+    expect(await countRows('pos_stock')).toBe(8)
+  })
+
+  it('dokumen yang dibatalkan admin tidak dijawab berhasil', async () => {
+    await push(session())
+    await getDb().execute(sql`UPDATE pos_transfer SET status = 'CANCELED'`)
+
+    expect((await push(session())).code).toBe('DOCUMENT_CANCELED')
+  })
+
+  it('dokumen yang dihapus admin dijawab dihapus, bukan tidak ditemukan', async () => {
+    await push(session())
+    await getDb().execute(sql`DELETE FROM pos_transfer`)
+
+    expect((await push(session())).code).toBe('DOCUMENT_DELETED')
+  })
+
+  it('tidak ada barang diterima: seluruh dokumen dikembalikan', async () => {
+    const nothing = session({}, { nothingReceived: true, note: 'truk kosong' })
+
+    expect((await push(nothing)).status).toBe('SYNCED')
+    const [child] = await childDocuments()
+    expect(child?.note).toContain('PDT|RET;')
+    expect(await stockAt(FIXTURE.location.L2, I1)).toBe(0)
+    expect(await stockAt(TRANSFER.transitLocation, I1)).toBe(10)
+  })
+
+  it('daftar kosong tanpa penanda atau tanpa alasan ditolak skema', () => {
+    const parse = (overrides: Partial<TransferSessionInput>) =>
+      transferSessionInputSchema.safeParse(session({}, overrides)).success
+
+    expect(parse({})).toBe(false)
+    expect(parse({ nothingReceived: true, note: '  ' })).toBe(false)
+    expect(parse({ nothingReceived: true, note: 'truk kosong' })).toBe(true)
+    expect(
+      transferSessionInputSchema.safeParse(session(undefined, { nothingReceived: true, note: 'x' }))
+        .success,
+    ).toBe(false)
+  })
+
   it('mencatat riwayat dokumen satu kali, juga bila sesi dikirim ulang', async () => {
     await push(session())
     await push(session())
@@ -242,6 +310,11 @@ describe('terima transfer: selisih', () => {
 
     expect((await pullChunk('transfers', 0, 100, atSender)).rows).toHaveLength(0)
     expect((await pullChunk('transferItems', 0, 100, atSender)).rows).toHaveLength(0)
+    // The column alone keeps it out, whatever the admin does to the note.
+    await getDb().execute(
+      sql`UPDATE pos_transfer SET note = 'diubah admin' WHERE pdt_doc_type = 'RET'`,
+    )
+    expect((await pullChunk('transfers', 0, 100, atSender)).rows).toHaveLength(0)
 
     await grantLocations(FIXTURE.user.ACTIVE, [FIXTURE.location.L1])
     const result = await push(
@@ -364,6 +437,13 @@ describe('terima transfer: penolakan tanpa tulisan', () => {
   it('dokumen tidak ada', async () => {
     const result = await push(session(undefined, { transferId: '999' }))
     expect(result.code).toBe('TRANSFER_NOT_FOUND')
+  })
+
+  it('dokumen sudah ditutup dan akses dicabut: ditolak permanen', async () => {
+    await getDb().execute(sql`UPDATE pos_transfer SET status = 'CANCELED'`)
+    await grantLocations(FIXTURE.user.ACTIVE, [])
+
+    expect((await push(session())).code).toBe('TRANSFER_CLOSED')
   })
 
   it('user tanpa akses ke lokasi tujuan', async () => {

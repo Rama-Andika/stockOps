@@ -21,6 +21,7 @@ export const PAYLOAD = [
   'docker-compose.yml',
   'scripts/lib/request-id.mjs',
   'scripts/lib/http-guards.mjs',
+  'scripts/lib/pdt-columns.mjs',
 ]
 
 /** Files that must exist before packaging, or the package would not start on the server. */
@@ -31,6 +32,7 @@ export const PAYLOAD_REQUIRED_FILES = [
   'scripts/lib/load-env.mjs',
   'scripts/lib/request-id.mjs',
   'scripts/lib/http-guards.mjs',
+  'scripts/lib/pdt-columns.mjs',
   'package.json',
   'package-lock.json',
   '.env.example',

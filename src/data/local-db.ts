@@ -114,6 +114,8 @@ export interface LocalSession {
    * The server compares it with the document, so an admin's later edit cannot slip through.
    */
   expected?: Array<{ itemMasterId: string; qty: number }>
+  /** Transfer only: finalized with no line because nothing arrived, see `finalizeSession`. */
+  nothingReceived?: boolean
   sessionId: string
   purchaseId: string
   /** PO number (denormalized) so it displays even if the PO is deleted/CLOSED. */

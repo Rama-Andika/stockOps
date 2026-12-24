@@ -31,6 +31,18 @@ describe('session note (kunci idempotensi)', () => {
   })
 })
 
+describe('session note setelah ERP membuang ";"', () => {
+  const stripped = 'PDT|SESS=8f14e45f-ea3d-4b7a-9c1e-0123456789abDEV=device-1USR=1200001'
+
+  it('tetap terbaca utuh', () => {
+    expect(parseSessionNote(stripped)).toEqual({
+      sessionId: '8f14e45f-ea3d-4b7a-9c1e-0123456789ab',
+      deviceId: 'device-1',
+      userId: '1200001',
+    })
+  })
+})
+
 describe('over-receive memo', () => {
   it('membangun & membaca kembali penanda over-receive', () => {
     const memo = buildOverReceiveMemo({ orderedQty: 10, newTotal: 11, excess: 1 })

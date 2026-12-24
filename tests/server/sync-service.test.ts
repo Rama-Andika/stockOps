@@ -5,6 +5,7 @@ import { overReceiveWorklist } from '~/server/services/over-receive-worklist'
 import { syncPush } from '~/server/services/sync-service'
 import { pullChunk } from '~/server/services/pull-service'
 import { computeFingerprint } from '~/server/crypto/credentials'
+import { sessionHistoryId } from '~/server/services/session-record'
 import { minIdForApp, maxIdForApp, type IdGenerator } from '~/core/identity/ids'
 import type { PushInput, ReceiveSessionInput } from '~/core/contracts/schemas'
 import {
@@ -129,9 +130,10 @@ describe('sync-service: push, nomor dokumen, namespace ID', () => {
         'New incoming document IN10250001 created from PDT device device-test-1.',
       )
       expect(hist.date).toBeTruthy()
-      const histId = BigInt(hist.document_history_id!)
-      expect(histId).toBeGreaterThanOrEqual(minIdForApp(2))
-      expect(histId).toBeLessThanOrEqual(maxIdForApp(2))
+      // The id of this row is computed from the session id, see session-record.ts.
+      expect(BigInt(hist.document_history_id!)).toBe(
+        sessionHistoryId('11111111-2222-4333-8444-555555555555'),
+      )
     })
 
     it('membuat receiveId di namespace appIdx PDT dan mengangkutnya sebagai string', async () => {

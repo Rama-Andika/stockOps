@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs'
 import mysql from 'mysql2/promise'
 import 'dotenv/config'
+import { ensurePdtColumns } from './pdt-columns.mjs'
 import { readSqlStatements } from './sql-file.mjs'
 
 export const CLONED_TABLES = [
@@ -102,6 +103,9 @@ export async function createTestSchema(options = {}) {
         if (error?.errno !== 1061) throw error
       }
     }
+
+    // The columns the server adds at start-up.
+    await ensurePdtColumns(connection)
 
     await connection.query('SET FOREIGN_KEY_CHECKS = 1')
     return config

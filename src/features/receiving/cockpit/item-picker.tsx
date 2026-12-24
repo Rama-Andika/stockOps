@@ -106,6 +106,7 @@ export function ItemPicker({
    * can leave `highlight` past the end of the list and Enter then does nothing at all — the kind of
    * dead keystroke that reads as a broken device.
    */
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `term` is the trigger, the body does not read it
   useEffect(() => {
     setHighlight(0)
   }, [term])

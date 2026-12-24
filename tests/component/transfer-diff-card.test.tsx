@@ -21,6 +21,8 @@ const show = (scanned: Map<string, number>, removed: string[] = []) =>
       fromName="GUDANG"
       note=""
       onNoteChange={vi.fn()}
+      confirmed={false}
+      onConfirmedChange={vi.fn()}
     />,
   )
 
@@ -48,5 +50,6 @@ describe('kartu selisih transfer', () => {
     expect(screen.getByText(/dokumen retur/)).toBeTruthy()
     expect(screen.getByText(/dokumen transfer tambahan/)).toBeTruthy()
     expect(screen.getByRole('textbox')).toBeTruthy()
+    expect(screen.getByRole('checkbox', { name: /menghitung ulang/ })).toBeTruthy()
   })
 })

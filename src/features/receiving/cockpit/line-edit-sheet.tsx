@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type { LocalSessionItem } from '~/data/local-db'
 import { formatQty } from '~/core/format'
+import { dec2 } from '~/core/money/num'
+import { qtyRejection } from '~/features/receiving/scanning'
+import { toast } from '~/platform/toast'
 import { ConfirmButton } from '~/ui/confirm-button'
 import { Button, inputClass } from '~/ui/primitives'
 export function LineEditSheet({
@@ -32,9 +35,22 @@ export function LineEditSheet({
     qtyInputRef.current?.focus()
   }, [])
 
+  /** Saves the qty when it is acceptable, otherwise says why and keeps the stored one. */
+  const save = (qty: number): boolean => {
+    // Repeated scans add up past the upper limit, so keeping or lowering a stored qty is always
+    // allowed; only a raise is checked against it.
+    const rejection = dec2(qty) > 0 && qty <= line.qty ? null : qtyRejection(qty)
+    if (rejection) {
+      toast('danger', rejection)
+      return false
+    }
+    onQtyChange(qty)
+    return true
+  }
+
   const commit = () => {
-    const parsed = Number(draftQty)
-    if (Number.isFinite(parsed) && parsed > 0) onQtyChange(parsed)
+    // An emptied field means "leave it as it was".
+    if (draftQty !== '' && !save(Number(draftQty))) setDraftQty(String(line.qty))
   }
 
   const close = () => {
@@ -47,8 +63,7 @@ export function LineEditSheet({
     const base = Number.isFinite(current) && current > 0 ? current : line.qty
     const next = base + amount
     if (next <= 0) return
-    setDraftQty(String(next))
-    onQtyChange(next)
+    if (save(next)) setDraftQty(String(next))
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

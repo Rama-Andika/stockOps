@@ -280,22 +280,37 @@ const transferQtySchema = z.object({
   qty: z.number().positive('qty harus > 0'),
 })
 
-export const transferSessionInputSchema = z.object({
-  sessionId: z.string().trim().min(8).max(64),
-  deviceId: z.string().trim().min(1).max(64),
-  userId: bigintString,
-  transferId: bigintString,
-  receiveDate: z.string().min(1),
-  finalizedAt: z.string().min(1),
-  note: z.string().max(TRANSFER_NOTE_MAX_LENGTH),
-  // What the document listed when the operator confirmed. The server refuses the session when the
-  // document no longer matches it.
-  expected: z.array(transferQtySchema).min(1).max(MAX_SESSION_LINES),
-  lines: z
-    .array(transferQtySchema.extend({ clientLineId: z.string().min(1).max(64) }))
-    .min(1, 'Minimal 1 item')
-    .max(MAX_SESSION_LINES),
-})
+export const transferSessionInputSchema = z
+  .object({
+    sessionId: z.string().trim().min(8).max(64),
+    deviceId: z.string().trim().min(1).max(64),
+    userId: bigintString,
+    transferId: bigintString,
+    receiveDate: z.string().min(1),
+    finalizedAt: z.string().min(1),
+    note: z.string().max(TRANSFER_NOTE_MAX_LENGTH),
+    // What the document listed when the operator confirmed. The server refuses the session when the
+    // document no longer matches it.
+    expected: z.array(transferQtySchema).min(1).max(MAX_SESSION_LINES),
+    lines: z
+      .array(transferQtySchema.extend({ clientLineId: z.string().min(1).max(64) }))
+      .max(MAX_SESSION_LINES),
+    // Set when the operator confirmed that nothing at all arrived. Only then may `lines` be empty:
+    // the whole document goes back as a return, so an empty list must never happen by accident.
+    nothingReceived: z.boolean().optional(),
+  })
+  .refine((session) => session.lines.length > 0 || session.nothingReceived === true, {
+    message: 'Minimal 1 item',
+    path: ['lines'],
+  })
+  .refine((session) => !session.nothingReceived || session.lines.length === 0, {
+    message: 'Penanda tidak ada barang tidak cocok dengan isi sesi',
+    path: ['nothingReceived'],
+  })
+  .refine((session) => !session.nothingReceived || session.note.trim() !== '', {
+    message: 'Alasan wajib diisi',
+    path: ['note'],
+  })
 
 export type TransferSessionInput = z.infer<typeof transferSessionInputSchema>
 
@@ -342,6 +357,9 @@ export const syncSessionResultSchema = z.object({
       'TRANSFER_CLOSED',
       'TRANSFER_CHANGED',
       'TRANSFER_BLOCKED',
+      'SCHEMA_NOT_READY',
+      'DOCUMENT_DELETED',
+      'DOCUMENT_CANCELED',
     ])
     .optional(),
   message: z.string().nullish(),

@@ -123,7 +123,14 @@ beforeAll(async () => {
     MAX_BODY_BYTES: String(BODY_LIMIT),
     NODE_ENV: 'production',
   }
-  for (const name of ['TLS_CERT_FILE', 'TLS_KEY_FILE', 'STOCKOPS_BASE_PATH', 'APP_ENV']) {
+  // Without DB_NAME the server skips adding its columns, so this test needs no database.
+  for (const name of [
+    'TLS_CERT_FILE',
+    'TLS_KEY_FILE',
+    'STOCKOPS_BASE_PATH',
+    'APP_ENV',
+    'DB_NAME',
+  ]) {
     delete env[name]
   }
   child = spawn(process.execPath, [join(root, 'scripts', 'serve.mjs')], {

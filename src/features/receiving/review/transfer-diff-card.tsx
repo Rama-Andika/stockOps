@@ -15,6 +15,8 @@ export function TransferDiffCard({
   fromName,
   note,
   onNoteChange,
+  confirmed,
+  onConfirmedChange,
 }: {
   /** One entry per item on the document, including the ones without a difference. */
   diffs: readonly ItemDiff[]
@@ -23,8 +25,12 @@ export function TransferDiffCard({
   itemName: (itemMasterId: string) => string
   unitName: (itemMasterId: string) => string
   fromName: string
+  /** The text to start with; the field keeps what is typed itself, so typing renders nothing. */
   note: string
   onNoteChange: (value: string) => void
+  /** Ticked: the operator has counted the differences again. Sending waits for it. */
+  confirmed: boolean
+  onConfirmedChange: (confirmed: boolean) => void
 }) {
   if (removedItemIds.length > 0) {
     return (
@@ -55,6 +61,9 @@ export function TransferDiffCard({
       </Card>
     )
   }
+
+  // Nothing counted at all: the tick then says that nothing arrived, and a reason is required.
+  const nothing = diffs.every((diff) => diff.scanned === 0)
 
   return (
     <Card title={`Selisih dengan dokumen (${different.length} item)`}>
@@ -94,16 +103,32 @@ export function TransferDiffCard({
         htmlFor="transfer-note"
         className="mt-3 mb-1 block text-sm font-semibold text-fg-muted"
       >
-        Catatan untuk dokumen selisih (opsional)
+        {nothing ? 'Alasan (wajib)' : 'Catatan untuk dokumen selisih (opsional)'}
       </label>
       <textarea
         id="transfer-note"
         className={`${inputClass} w-full border-line-strong`}
         rows={2}
         maxLength={TRANSFER_NOTE_MAX_LENGTH}
-        value={note}
+        defaultValue={note}
         onChange={(event) => onNoteChange(event.target.value)}
       />
+
+      <label
+        htmlFor="transfer-confirm"
+        className="touch-target mt-2 flex items-center gap-3 text-sm font-semibold text-fg"
+      >
+        <input
+          id="transfer-confirm"
+          type="checkbox"
+          className="size-6 shrink-0"
+          checked={confirmed}
+          onChange={(event) => onConfirmedChange(event.target.checked)}
+        />
+        {nothing
+          ? 'Tidak ada barang diterima, kembalikan seluruh dokumen.'
+          : 'Saya sudah menghitung ulang, selisih di atas benar.'}
+      </label>
     </Card>
   )
 }

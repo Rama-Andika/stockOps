@@ -918,13 +918,20 @@ export class LocalRepository {
    */
   async finalizeSession(
     sessionId: string,
-    input: { invoiceNumber: string; doNumber: string; receiveDate: string; transferNote?: string },
+    input: {
+      invoiceNumber: string
+      doNumber: string
+      receiveDate: string
+      transferNote?: string
+      /** Transfer only: the operator confirmed that nothing arrived. */
+      nothingReceived?: boolean
+    },
   ): Promise<LocalSession | undefined> {
     const tables = [this.db.sessions, this.db.sessionItems, this.db.purchaseItems]
     return this.db.transaction('rw', tables, async () => {
       const session = await this.db.sessions.get(sessionId)
       if (!session) return undefined
-      let transfer: Pick<LocalSession, 'expected' | 'transferNote'> = {}
+      let transfer: Pick<LocalSession, 'expected' | 'transferNote' | 'nothingReceived'> = {}
       if (session.kind === 'TRANSFER') {
         const sent = await this.db.purchaseItems
           .where('purchaseId')
@@ -941,9 +948,17 @@ export class LocalRepository {
             'Ada barang yang sudah tidak ada di dokumen. Hapus barisnya di tab Item, lalu kirim lagi.',
           )
         }
+        const note = input.transferNote?.trim() ?? ''
+        // Without a line the whole document goes back as a return, so it has to be said out loud.
+        if (counted.length === 0 && !(input.nothingReceived && note)) {
+          throw new Error(
+            'Belum ada item yang discan. Centang "Tidak ada barang diterima" dan isi alasannya.',
+          )
+        }
         transfer = {
           expected: sent.map((row) => ({ itemMasterId: row.itemMasterId, qty: Number(row.qty) })),
-          transferNote: input.transferNote?.trim() ?? '',
+          transferNote: note,
+          nothingReceived: counted.length === 0,
         }
       }
       const updated: LocalSession = {
@@ -1195,6 +1210,7 @@ export class LocalRepository {
         status: SESSION_STATUS.RUNNING,
         finalizedAt: null,
         expected: undefined,
+        nothingReceived: undefined,
         lastError: message,
         failureCode: code,
         updatedAt: nowIso(),

@@ -23,6 +23,13 @@ export const PULLABLE_PURCHASE_STATUS = PURCHASE_STATUS.CHECKED
 export const RECEIVE_STATUS_DRAFT = 'DRAFT'
 
 /**
+ * A receipt the admin cancelled. Its lines stay in `pos_receive_item`, so every sum of "already
+ * received" must leave them out, or the delivery that replaces it is flagged as over-receive. The
+ * ERP's own sum does count them; leaving them out was the owner's decision.
+ */
+export const RECEIVE_STATUS_CANCELED = 'CANCELED'
+
+/**
  * Lifecycle of a receiving session on the device:
  *
  *   RUNNING  -> being filled in; the only state in which lines can be added or edited
@@ -65,6 +72,7 @@ export const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
  */
 export const TRANSFER_STATUS_IN_TRANSIT = 'IN TRANSIT'
 export const TRANSFER_STATUS_APPROVED = 'APPROVED'
+export const TRANSFER_STATUS_CANCELED = 'CANCELED'
 export const TRANSIT_LOCATION_TYPE = 'In Transit'
 export const STOCK_TYPE_TRANSFER_OUT = 2
 export const STOCK_TYPE_TRANSFER_IN = 3
@@ -93,6 +101,8 @@ export const PERMANENT_REJECT_CODES: readonly string[] = [
   'VALIDATION',
   'TRANSFER_NOT_FOUND',
   'TRANSFER_CLOSED',
+  'DOCUMENT_DELETED',
+  'DOCUMENT_CANCELED',
 ]
 
 /**
@@ -199,6 +209,12 @@ export const MEMO_OVER_PREFIX = 'PDT|OVER'
 export const LOCATION_FORBIDDEN_CODE = 'LOCATION_FORBIDDEN'
 
 /**
+ * The server's answer when the columns StockOps needs are not in the database yet. Temporary: the
+ * session stays in the queue and goes through once they are there.
+ */
+export const SCHEMA_NOT_READY_CODE = 'SCHEMA_NOT_READY'
+
+/**
  * Local `meta` key: the locations the last successful PO download covered, as a JSON array. A sync
  * compares it with the locations of the users cached now; any difference means the PO list on the
  * device no longer matches and must be refreshed.
@@ -212,4 +228,8 @@ export const PURCHASE_COVERAGE_META_KEY = 'pullCoverage'
  */
 export const ACCESS_RETRY_BACKOFF_MS = 15 * 60_000
 /** Refusals that only an admin can clear: automatic syncs wait out the pause above. */
-export const BACKOFF_CODES: readonly string[] = ['LOCATION_FORBIDDEN', 'TRANSFER_BLOCKED']
+export const BACKOFF_CODES: readonly string[] = [
+  'LOCATION_FORBIDDEN',
+  'TRANSFER_BLOCKED',
+  'SCHEMA_NOT_READY',
+]

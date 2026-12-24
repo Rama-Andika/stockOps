@@ -1,8 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { sql } from 'drizzle-orm'
 import { closeDb, getDb } from '~/server/db/client'
-import { composeId, maxIdForApp } from '~/core/identity/ids'
-import { findExistingReceive, findExistingReceives, syncPush } from '~/server/services/sync-service'
+import { findExistingReceives, syncPush } from '~/server/services/sync-service'
+import { sessionHistoryId } from '~/server/services/session-record'
+import { composeId, maxIdForApp, minIdForApp, SESSION_HISTORY_APP_IDX } from '~/core/identity/ids'
 import { computeFingerprint } from '~/server/crypto/credentials'
 import type { PushInput, ReceiveSessionInput } from '~/core/contracts/schemas'
 import { CREDENTIALS, FIXTURE, countRows, makeSessionPayload, queryRows, seedAll } from './helpers'
@@ -86,28 +87,103 @@ describe('sync-service: finding sessions that are already stored', () => {
     })
   })
 
-  describe('findExistingReceive with a floor', () => {
-    it('finds a document at or above the floor, and not one below it', async () => {
-      await syncPush(pushOf([S1]), { now: NOW })
-      const [row] = await queryRows<{ receive_id: string }>(sql`SELECT receive_id FROM pos_receive`)
-      const id = BigInt(row!.receive_id)
+  describe('a session that is sent again', () => {
+    const resend = async () => (await syncPush(pushOf([S1]), { now: NOW })).results[0]
+    const run = (query: ReturnType<typeof sql>) => getDb().execute(query)
+    const forgetNote = () => run(sql`UPDATE pos_receive SET note = 'diubah admin'`)
+    const forgetColumn = () => run(sql`UPDATE pos_receive SET pdt_session_id = NULL`)
+    const forgetHistory = () => run(sql`DELETE FROM document_history`)
 
-      const below = await findExistingReceive(getDb(), S1, PDT_APP_IDX, id)
-      expect(below?.receiveId).toBe(id)
-      const above = await findExistingReceive(getDb(), S1, PDT_APP_IDX, id + 1n)
-      expect(above).toBeNull()
+    beforeEach(async () => {
+      await syncPush(pushOf([S1]), { now: NOW })
     })
 
-    it('uses the whole PDT range when no floor is given', async () => {
-      await syncPush(pushOf([S1]), { now: NOW })
-      expect(await findExistingReceive(getDb(), S1, PDT_APP_IDX)).not.toBeNull()
+    it('has its id in the column and in a history row with a computed id', async () => {
+      const [doc] = await queryRows<{ receive_id: string; pdt_session_id: string }>(
+        sql`SELECT receive_id, pdt_session_id FROM pos_receive`,
+      )
+      const [history] = await queryRows<{ document_history_id: string; ref_id: string }>(
+        sql`SELECT document_history_id, ref_id FROM document_history`,
+      )
+
+      expect(doc?.pdt_session_id).toBe(S1)
+      expect(BigInt(history!.document_history_id)).toBe(sessionHistoryId(S1))
+      expect(String(history?.ref_id)).toBe(String(doc?.receive_id))
     })
 
-    it('gives a floor from a time that lies below the ids minted now', () => {
-      const floor = composeId(PDT_APP_IDX, Date.now() - 5 * 60_000, 0)
-      const idNow = composeId(PDT_APP_IDX, Date.now(), 9)
-      expect(floor < idNow).toBe(true)
-      expect(idNow <= maxIdForApp(PDT_APP_IDX)).toBe(true)
+    it('is recognised by the column after the admin rewrote the note', async () => {
+      await forgetNote()
+      await forgetHistory()
+
+      expect((await resend())?.code).toBe('IDEMPOTENT_REPLAY')
+      expect(await countRows('pos_receive')).toBe(1)
+    })
+
+    it('is recognised by the history row when note and column are gone', async () => {
+      await forgetNote()
+      await forgetColumn()
+
+      expect((await resend())?.code).toBe('IDEMPOTENT_REPLAY')
+      expect(await countRows('pos_receive')).toBe(1)
+    })
+
+    it('is recognised by the note when the document is older than both', async () => {
+      await forgetColumn()
+      await forgetHistory()
+
+      expect((await resend())?.code).toBe('IDEMPOTENT_REPLAY')
+      expect(await countRows('pos_receive')).toBe(1)
+    })
+
+    // The lookup by note only reads documents from the time the session was finalized (less 45
+    // days for a wrong device clock), so it does not slow down as the history grows.
+    it.each([
+      [10, 'IDEMPOTENT_REPLAY'],
+      [60, 'OK'],
+    ])('reads a document %i days older than its session: %s', async (days, code) => {
+      await forgetColumn()
+      await forgetHistory()
+      const written = Date.parse(session(S1).finalizedAt) - days * 86_400_000
+      await run(sql`UPDATE pos_receive SET receive_id = ${composeId(PDT_APP_IDX, written, 0)}`)
+
+      expect((await resend())?.code).toBe(code)
+    })
+
+    it('still finds the note when the device clock is far ahead', async () => {
+      await forgetColumn()
+      await forgetHistory()
+      const yesterday = NOW().getTime() - 86_400_000
+      await run(sql`UPDATE pos_receive SET receive_id = ${composeId(PDT_APP_IDX, yesterday, 0)}`)
+      const ahead = pushOf([S1])
+      ahead.sessions = [{ ...session(S1), finalizedAt: '2099-01-01T00:00:00.000Z' }]
+
+      const answer = await syncPush(ahead, { now: NOW })
+
+      expect(answer.results[0]?.code).toBe('IDEMPOTENT_REPLAY')
+    })
+
+    it('is not written again after the admin deleted the document', async () => {
+      await run(sql`DELETE FROM pos_receive`)
+      await run(sql`DELETE FROM pos_receive_item`)
+
+      expect(await resend()).toMatchObject({ status: 'FAILED', code: 'DOCUMENT_DELETED' })
+      expect(await countRows('pos_receive')).toBe(0)
+    })
+
+    it('is refused after the admin cancelled the document', async () => {
+      await run(sql`UPDATE pos_receive SET status = 'CANCELED'`)
+
+      expect(await resend()).toMatchObject({ status: 'FAILED', code: 'DOCUMENT_CANCELED' })
+      expect(await countRows('pos_receive')).toBe(1)
+    })
+  })
+
+  describe('the computed history id', () => {
+    it('is the same for the same session and lies in its own id range', () => {
+      expect(sessionHistoryId(S1)).toBe(sessionHistoryId(S1))
+      expect(sessionHistoryId(S1)).not.toBe(sessionHistoryId(S2))
+      expect(sessionHistoryId(S1)).toBeGreaterThanOrEqual(minIdForApp(SESSION_HISTORY_APP_IDX))
+      expect(sessionHistoryId(S1)).toBeLessThanOrEqual(maxIdForApp(SESSION_HISTORY_APP_IDX))
     })
   })
 
@@ -123,6 +199,19 @@ describe('sync-service: finding sessions that are already stored', () => {
         `${S4}:OK`,
       ])
       expect(await countRows('pos_receive')).toBe(4)
+    })
+
+    it('recognises a document older than the column whose ";" the ERP removed', async () => {
+      await syncPush(pushOf([S1]), { now: NOW })
+      await getDb().execute(
+        sql`UPDATE pos_receive SET note = REPLACE(note, ';', ''), pdt_session_id = NULL`,
+      )
+      await getDb().execute(sql`DELETE FROM document_history`)
+
+      const answer = await syncPush(pushOf([S1]), { now: NOW })
+
+      expect(answer.results[0]?.code).toBe('IDEMPOTENT_REPLAY')
+      expect(await countRows('pos_receive')).toBe(1)
     })
 
     it('stores a session once when two pushes of it run at the same moment', async () => {
@@ -169,6 +258,18 @@ describe('sync-service: finding sessions that are already stored', () => {
       expect(line?.newTotal).toBe(14)
       expect(line?.overReceive).toBe(true)
       expect(line?.excess).toBe(4)
+    })
+
+    it('does not count a receipt the admin cancelled', async () => {
+      await insertAdminReceiptLine(FIXTURE.purchaseItem.PI1, FIXTURE.item.I1, 8)
+      await getDb().execute(sql`
+        INSERT INTO pos_receive (receive_id, status) VALUES (1441151880758558720, 'CANCELED')
+      `)
+
+      const answer = await syncPush(pushOf([S1]), { now: NOW })
+
+      expect(answer.results[0]?.lines[0]?.previousQty).toBe(0)
+      expect(answer.results[0]?.lines[0]?.overReceive).toBe(false)
     })
 
     // Documents the assumption written next to the query: a receipt line is matched by its PO line
