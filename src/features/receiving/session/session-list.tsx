@@ -5,6 +5,7 @@ import { useLive } from '~/data/use-live'
 import { useAppStore } from '~/app/store/app-store'
 import { toast } from '~/platform/toast'
 import { SendStatusStrip } from '~/features/sync/send-status-strip'
+import { isQueuedSession } from '~/features/sync/sync-status'
 import { SessionGroupList } from '~/features/receiving/session/session-group-list'
 import { Card, ChoiceRow, EmptyState, Loading } from '~/ui/primitives'
 import { SESSION_STATUS } from '~/core/contracts/constants'
@@ -53,14 +54,7 @@ export function SessionList() {
   // counts every session on the device, including colleagues' sessions in locations this list
   // hides, and a strip saying "3 dokumen belum terkirim" above one visible row reads as a lost
   // document. The app bar badge keeps the device-wide figure.
-  const queuedCount = useMemo(
-    () =>
-      sessions.filter(
-        (session) =>
-          session.status === SESSION_STATUS.PENDING || session.status === SESSION_STATUS.FAILED,
-      ).length,
-    [sessions],
-  )
+  const queuedCount = useMemo(() => sessions.filter(isQueuedSession).length, [sessions])
   // Kept separate from `runningCount` on purpose. `runningCount` feeds SendStatusStrip and counts
   // every VISIBLE running session, colleagues' included. The line below the strip speaks TO the
   // operator ("selesaikan satu per satu") and would be an instruction they cannot follow if it

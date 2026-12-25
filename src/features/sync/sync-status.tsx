@@ -1,9 +1,15 @@
+import { useLocation } from '@tanstack/react-router'
 import { AlertTriangle, Upload, WifiOff } from 'lucide-react'
 import { localRepo } from '~/data/local-repo'
 import { useLive } from '~/data/use-live'
 import { useAppStore } from '~/app/store/app-store'
 import { toast } from '~/platform/toast'
-import { PURCHASES_STALE_META_KEY } from '~/core/contracts/constants'
+import { PURCHASES_STALE_META_KEY, SESSION_STATUS } from '~/core/contracts/constants'
+
+/** Still on the device and waiting to be sent: what a send strip counts. */
+export function isQueuedSession(session: { status: string }): boolean {
+  return session.status === SESSION_STATUS.PENDING || session.status === SESSION_STATUS.FAILED
+}
 
 /**
  * The one definition of "the send surface has nothing to say", plus the three values its text
@@ -35,13 +41,30 @@ export function SyncStatus() {
   const online = useAppStore((state) => state.online)
   const sync = useAppStore((state) => state.sync)
   const { quiet, syncing, pendingCount, stale } = useSendStatus()
+  const onReceivingList = useLocation().pathname === '/sessions'
+  const userId = useAppStore((state) => state.user?.userId ?? null)
+  // How many queued documents the receiving list shows; null on other screens and while loading.
+  const listed = useLive(
+    async () =>
+      onReceivingList
+        ? (await localRepo.listSessionsVisibleTo(userId)).filter(isQueuedSession).length
+        : null,
+    [onReceivingList, userId],
+    null,
+  )
 
   const handleSync = async () => {
     const result = await sync()
     toast(result.ok ? 'success' : online ? 'danger' : 'warn', result.message)
   }
 
-  if (quiet) return null
+  // The receiving list has its own send strip, so this row would repeat its words and offer a
+  // second "Kirim". It stays for what that strip cannot say: an outdated document list, and queued
+  // documents the list hides (a colleague's, in a location this operator may not see).
+  const saidByList =
+    onReceivingList && (syncing || (!stale && (listed === null || listed >= pendingCount)))
+
+  if (quiet || saidByList) return null
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
