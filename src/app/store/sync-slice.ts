@@ -267,12 +267,12 @@ export const createSyncSlice: StateCreator<AppState, [], [], SyncState> = (set, 
           if (result.removedCount > 0) {
             return {
               ok: true,
-              message: `${result.removedCount} PO dihapus dari daftar (ditutup atau di luar akses lokasimu). ${result.purchases} PO aktif.`,
+              message: `${result.removedCount} PO dihapus dari daftar (ditutup atau di luar akses lokasimu). ${result.purchases} PO aktif, ${result.transfers} transfer masuk.`,
             }
           }
           return {
             ok: true,
-            message: `Daftar dokumen disegarkan. ${result.purchases} PO aktif (CHECKED).`,
+            message: `Daftar dokumen disegarkan. ${result.purchases} PO aktif (CHECKED), ${result.transfers} transfer masuk.`,
           }
         } catch (error) {
           const reason = error instanceof Error ? error.message : 'Gagal memperbarui dokumen.'

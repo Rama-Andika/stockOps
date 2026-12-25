@@ -324,6 +324,7 @@ export async function refreshPurchases(
 ): Promise<{
   purchases: number
   purchaseItems: number
+  transfers: number
   removedCount: number
   removedNumbers: string[]
 }> {
@@ -407,16 +408,18 @@ export async function refreshPurchases(
     level: 'info',
     category: 'pull',
     event: DIAG_EVENT.REFRESH_PO_RUN,
-    message: `Daftar dokumen disegarkan: ${purchases.rows.length} PO aktif, ${removed.length} dihapus.`,
+    message: `Daftar dokumen disegarkan: ${purchases.rows.length} PO aktif, ${transfers.rows.length} transfer masuk, ${removed.length} dihapus.`,
     detail: {
       purchases: purchases.rows.length,
       purchaseItems: purchaseItems.rows.length,
+      transfers: transfers.rows.length,
       removed: removed.length,
     },
   })
   return {
     purchases: purchases.rows.length,
     purchaseItems: purchaseItems.rows.length,
+    transfers: transfers.rows.length,
     removedCount: removed.length,
     removedNumbers: removed.map((purchase) => purchase.number ?? purchase.purchaseId),
   }

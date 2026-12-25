@@ -60,6 +60,7 @@ beforeEach(async () => {
   refreshPurchases.mockResolvedValue({
     purchases: 2,
     purchaseItems: 4,
+    transfers: 1,
     removedCount: 0,
     removedNumbers: [],
   })
@@ -112,7 +113,7 @@ describe('refresh PO setelah sync (replay)', () => {
     let flagDuringRefresh: string | null = null
     refreshPurchases.mockImplementation(async () => {
       flagDuringRefresh = await localRepo.getMeta(PURCHASES_STALE_META_KEY)
-      return { purchases: 2, purchaseItems: 4, removedCount: 0, removedNumbers: [] }
+      return { purchases: 2, purchaseItems: 4, transfers: 0, removedCount: 0, removedNumbers: [] }
     })
 
     const result = await createAppStore().getState().sync()
@@ -254,8 +255,12 @@ describe('refreshPurchases({ skipIfFresh }) setelah login', () => {
   it('tombol manual (tanpa opsi) selalu mengunduh walau daftar masih segar', async () => {
     await markListFresh(new Date())
 
-    await createAppStore().getState().refreshPurchases()
+    const result = await createAppStore().getState().refreshPurchases()
 
     expect(refreshPurchases).toHaveBeenCalledTimes(1)
+    // An incoming transfer must be named too, or the operator thinks it was not downloaded.
+    expect(result.message).toBe(
+      'Daftar dokumen disegarkan. 2 PO aktif (CHECKED), 1 transfer masuk.',
+    )
   })
 })

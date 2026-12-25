@@ -28,7 +28,13 @@ const EMPTY_OUTCOME: SyncOutcome = {
   revokedUserIds: [],
   results: [],
 }
-const REFRESHED = { purchases: 2, purchaseItems: 4, removedCount: 0, removedNumbers: [] }
+const REFRESHED = {
+  purchases: 2,
+  purchaseItems: 4,
+  transfers: 0,
+  removedCount: 0,
+  removedNumbers: [],
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void
