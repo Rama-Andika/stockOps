@@ -1,3 +1,4 @@
+import { Wifi, WifiOff } from 'lucide-react'
 import { useAppStore } from '~/app/store/app-store'
 import { ThemeToggle } from '~/app/theme-toggle'
 import { UpdateBanner } from '~/app/update-banner'
@@ -15,24 +16,26 @@ export function TopBar() {
   return (
     <header className="border-b border-line bg-chrome/95 backdrop-blur">
       <div className="flex items-center justify-between gap-2 px-3 py-2">
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="text-lg font-black tracking-tight text-brand-bright">StockOps</span>
-          <span
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-semibold ${
-              online ? 'bg-ok-fill text-on-ok-fill' : 'bg-danger-fill text-on-danger-fill'
-            }`}
-          >
-            <span
-              aria-hidden="true"
-              className={`inline-block h-2.5 w-2.5 rounded-full ${online ? 'bg-ok-dot' : 'bg-danger-dot'}`}
-            />
-            {online ? 'Online' : 'Offline'}
-          </span>
-        </div>
+        <span className="shrink-0 text-lg font-black tracking-tight text-brand-bright">
+          StockOps
+        </span>
         <div className="flex min-w-0 items-center gap-2">
           {user ? (
             <span className="hidden truncate text-sm text-fg-muted sm:inline">{user.fullName}</span>
           ) : null}
+          {/* Icon only, so the name and the shape both have to carry it: colour alone would not. */}
+          <span
+            role="img"
+            aria-label={online ? 'Online' : 'Offline'}
+            title={online ? 'Online' : 'Offline'}
+            className="flex h-7 w-7 shrink-0 items-center justify-center"
+          >
+            {online ? (
+              <Wifi className="h-5 w-5 text-ok-bright" aria-hidden="true" />
+            ) : (
+              <WifiOff className="h-5 w-5 text-danger-soft" aria-hidden="true" />
+            )}
+          </span>
           <ThemeToggle />
         </div>
       </div>

@@ -185,7 +185,7 @@ button {
    2. The *-fill / on-*-fill pairs, the *-solid fills and the two status dots are NOT redefined
       either. The pairs are self-contained (a saturated fill plus its own foreground) and already
       read correctly on any page. The dots live INSIDE those fills — bg-ok-dot sits in the
-      bg-ok-fill pill in src/app/top-bar.tsx — so they must stay LIGHT; darkening them hides
+      bg-ok-fill pill in src/features/auth/login-form.tsx — so they must stay LIGHT; darkening them hides
       them inside their own pill.
    3. The line-* ladder runs the OTHER WAY here. In the dark theme "stronger" means lighter; on
       paper it means darker. Copy the dark direction and field borders (line-strong) end up fainter

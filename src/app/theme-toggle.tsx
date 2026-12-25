@@ -16,8 +16,8 @@ import { getServerTheme, getTheme, setTheme, subscribeTheme } from '~/platform/t
  *  - It is a 40px touch target that costs the layout NOTHING, and the negative margin is what
  *    makes that true. Do the arithmetic before changing either number. The title row is
  *    `items-center` with `py-2`, so its height is (tallest child) + 16px, and before this button
- *    existed the tallest child was 28px — both the `text-lg` wordmark (line-height 1.75rem) and
- *    the status pill (`text-sm` 20px + `py-1` 8px). That makes the row 44px. A bare `h-10` child
+ *    existed the tallest child was 28px — the `text-lg` wordmark (line-height 1.75rem), with the
+ *    connection icon boxed to the same `h-7`. That makes the row 44px. A bare `h-10` child
  *    is 40px, which would make the row 56px: +12px on EVERY screen, permanently, and what pays
  *    for it is the scan cockpit's height — the only scroller on a 640px screen, where 12px is
  *    about a third of a list row. `-my-1.5` (−6px top and bottom) brings the button's LAYOUT
