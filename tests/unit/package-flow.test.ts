@@ -14,6 +14,7 @@ type Setup = {
   describe?: string
   packageVersion?: string
   packageJsonBroken?: boolean
+  clientsBroken?: boolean
   dirty?: boolean
   dirtyAfterBuild?: boolean
   buildOk?: boolean
@@ -29,10 +30,18 @@ const INFO: BuildInfo = {
   tenantSlug: 'oxy-stockops-unclejo',
 }
 
+const CLIENTS = {
+  unclejo: { staging: '/oxy-stockops-unclejo.staging', production: '/oxy-stockops-unclejo' },
+  barutes: { staging: '/barutes.staging' },
+}
+
+/** The options of an ordinary run: the client is named, nothing else. */
+const UNCLEJO = { client: 'unclejo' }
+
 /** Fake dependencies for runPackage, plus everything the flow did to them. */
 function setup(options: Setup = {}) {
   const logs: string[] = []
-  const buildCalls: Array<[string, string | undefined]> = []
+  const buildCalls: Array<[string, string]> = []
   const checkCalls: Array<{ version: string; mode: string; basePath: string }> = []
   const madeNames: string[] = []
   let dirtyCalls = 0
@@ -53,7 +62,11 @@ function setup(options: Setup = {}) {
       if (options.packageJsonBroken) throw new SyntaxError('Unexpected token')
       return options.packageVersion ?? '1.2.0'
     },
-    build: (env: string, basePath: string | undefined) => {
+    readClients: () => {
+      if (options.clientsBroken) throw new SyntaxError('Unexpected token')
+      return CLIENTS
+    },
+    build: (env: string, basePath: string) => {
       buildCalls.push([env, basePath])
       return options.buildOk ?? true
     },
@@ -71,9 +84,9 @@ function setup(options: Setup = {}) {
 }
 
 describe('runPackage', () => {
-  it('builds, checks and packs a production release', () => {
+  it('builds, checks and packs a production release for a listed client', () => {
     const s = setup()
-    const result = flow.runPackage({ env: 'production', deps: s.deps })
+    const result = flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps })
     expect(result).toEqual({
       ok: true,
       file: '/out/stockops-oxy-stockops-unclejo-production-v1.2.0-20261111223015.tgz',
@@ -81,17 +94,17 @@ describe('runPackage', () => {
       version: 'v1.2.0',
       basePath: '/oxy-stockops-unclejo/',
     })
-    expect(s.buildCalls).toEqual([['production', undefined]])
+    expect(s.buildCalls).toEqual([['production', '/oxy-stockops-unclejo']])
     expect(s.checkCalls).toEqual([
       { version: '1.2.0', mode: 'production', basePath: '/oxy-stockops-unclejo/' },
     ])
     expect(s.text()).toContain('PAKET SIAP')
-    expect(s.text()).toContain('npm run serve:production')
+    expect(s.text()).toContain('stockops.env.example')
     expect(s.text()).toContain('npm ci --omit=dev')
     expect(s.text()).toContain('docs/deploy.md')
   })
 
-  it('passes --base-path on to the build', () => {
+  it('passes --base-path on to the build instead of a client', () => {
     const s = setup()
     flow.runPackage({
       env: 'production',
@@ -101,20 +114,85 @@ describe('runPackage', () => {
     expect(s.buildCalls).toEqual([['production', '/oxy-stockops-unclejo']])
   })
 
-  it('packs a release candidate for staging', () => {
+  it('packs a release candidate for staging with the staging path of the client', () => {
     const s = setup({
       describe: 'v1.2.0-rc.1',
       packageVersion: '1.2.0-rc.1',
-      info: { ...INFO, version: '1.2.0-rc.1', mode: 'staging' },
+      info: {
+        ...INFO,
+        version: '1.2.0-rc.1',
+        mode: 'staging',
+        basePath: '/oxy-stockops-unclejo.staging/',
+        tenantSlug: 'oxy-stockops-unclejo.staging',
+      },
     })
-    const result = flow.runPackage({ env: 'staging', deps: s.deps })
+    const result = flow.runPackage({ env: 'staging', options: UNCLEJO, deps: s.deps })
     expect(result.ok).toBe(true)
-    expect(s.text()).toContain('npm run serve:staging')
+    expect(s.buildCalls).toEqual([['staging', '/oxy-stockops-unclejo.staging']])
+  })
+
+  it('refuses a run that names neither a client nor a base path', () => {
+    const s = setup()
+    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(s.buildCalls).toEqual([])
+    expect(s.text()).toContain('isi salah satu')
+  })
+
+  it('refuses a run that names both a client and a base path', () => {
+    const s = setup()
+    const result = flow.runPackage({
+      env: 'production',
+      options: { client: 'unclejo', basePath: '/lain' },
+      deps: s.deps,
+    })
+    expect(result.ok).toBe(false)
+    expect(s.buildCalls).toEqual([])
+    expect(s.text()).toContain('jangan keduanya')
+  })
+
+  it('refuses an empty --base-path, which would build for "/"', () => {
+    const s = setup()
+    const result = flow.runPackage({ env: 'production', options: { basePath: '' }, deps: s.deps })
+    expect(result.ok).toBe(false)
+    expect(s.buildCalls).toEqual([])
+    expect(s.text()).toContain('--base-path tidak boleh kosong')
+  })
+
+  it('refuses a client that is not in the list and names the listed ones', () => {
+    const s = setup()
+    const result = flow.runPackage({
+      env: 'production',
+      options: { client: 'tidakada' },
+      deps: s.deps,
+    })
+    expect(result.ok).toBe(false)
+    expect(s.buildCalls).toEqual([])
+    expect(s.text()).toContain('klien "tidakada" tidak ada')
+    expect(s.text()).toContain('unclejo, barutes')
+  })
+
+  it('refuses a client that has no path for the requested environment', () => {
+    const s = setup()
+    const result = flow.runPackage({
+      env: 'production',
+      options: { client: 'barutes' },
+      deps: s.deps,
+    })
+    expect(result.ok).toBe(false)
+    expect(s.buildCalls).toEqual([])
+    expect(s.text()).toContain('belum punya alamat production')
+  })
+
+  it('fails with a message, not a crash, when the client list cannot be read', () => {
+    const s = setup({ clientsBroken: true })
+    const result = flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps })
+    expect(result.ok).toBe(false)
+    expect(s.text()).toContain('clients.json tidak bisa dibaca')
   })
 
   it('refuses an unknown environment before doing anything', () => {
     const s = setup()
-    const result = flow.runPackage({ env: 'demo', deps: s.deps })
+    const result = flow.runPackage({ env: 'demo', options: UNCLEJO, deps: s.deps })
     expect(result.ok).toBe(false)
     expect(s.buildCalls).toEqual([])
     expect(s.text()).toContain('staging atau production')
@@ -122,7 +200,7 @@ describe('runPackage', () => {
 
   it('refuses a release candidate for production', () => {
     const s = setup({ describe: 'v1.2.0-rc.1', packageVersion: '1.2.0-rc.1' })
-    const result = flow.runPackage({ env: 'production', deps: s.deps })
+    const result = flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps })
     expect(result.ok).toBe(false)
     expect(s.buildCalls).toEqual([])
     expect(s.text()).toContain('production')
@@ -130,7 +208,7 @@ describe('runPackage', () => {
 
   it('fails with a message, not a crash, when package.json cannot be read', () => {
     const s = setup({ packageJsonBroken: true })
-    const result = flow.runPackage({ env: 'production', deps: s.deps })
+    const result = flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps })
     expect(result.ok).toBe(false)
     expect(s.buildCalls).toEqual([])
     expect(s.text()).toContain('package.json tidak bisa dibaca')
@@ -138,13 +216,13 @@ describe('runPackage', () => {
 
   it('refuses a dirty tree before building', () => {
     const s = setup({ dirty: true })
-    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps }).ok).toBe(false)
     expect(s.buildCalls).toEqual([])
   })
 
   it('refuses a build that left tracked files changed', () => {
     const s = setup({ dirtyAfterBuild: true })
-    const result = flow.runPackage({ env: 'production', deps: s.deps })
+    const result = flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps })
     expect(result.ok).toBe(false)
     expect(s.text()).toContain('build mengubah file yang dilacak git')
     expect(s.madeNames).toEqual([])
@@ -152,7 +230,7 @@ describe('runPackage', () => {
 
   it('fails when the build fails', () => {
     const s = setup({ buildOk: false })
-    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps }).ok).toBe(false)
     expect(s.text()).toContain('build gagal')
     expect(s.madeNames).toEqual([])
   })
@@ -161,7 +239,7 @@ describe('runPackage', () => {
     const s = setup()
     const result = flow.runPackage({
       env: 'production',
-      options: { skipBuild: true },
+      options: { ...UNCLEJO, skipBuild: true },
       deps: s.deps,
     })
     expect(result.ok).toBe(true)
@@ -171,19 +249,19 @@ describe('runPackage', () => {
 
   it('refuses a dist/ that has no build-info.json', () => {
     const s = setup({ info: null })
-    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps }).ok).toBe(false)
     expect(s.text()).toContain('build-info.json tidak ada')
   })
 
   it('refuses a dist/ built for another mode', () => {
     const s = setup({ info: { ...INFO, mode: 'staging' } })
-    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps }).ok).toBe(false)
     expect(s.text()).toContain('mode "staging"')
   })
 
   it('refuses a dist/ built for another version', () => {
     const s = setup({ info: { ...INFO, version: '1.1.0' } })
-    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps }).ok).toBe(false)
     expect(s.text()).toContain('berversi "1.1.0"')
   })
 
@@ -211,7 +289,7 @@ describe('runPackage', () => {
 
   it('fails and lists the problems when the build check finds some', () => {
     const s = setup({ checkProblems: ['sw.js belum distamp', 'precache rusak'] })
-    expect(flow.runPackage({ env: 'production', deps: s.deps }).ok).toBe(false)
+    expect(flow.runPackage({ env: 'production', options: UNCLEJO, deps: s.deps }).ok).toBe(false)
     expect(s.text()).toContain('sw.js belum distamp')
     expect(s.text()).toContain('precache rusak')
     expect(s.madeNames).toEqual([])
@@ -221,7 +299,7 @@ describe('runPackage', () => {
     const s = setup({ describe: '1a2b3c4-dirty', dirty: true })
     const result = flow.runPackage({
       env: 'production',
-      options: { localOnly: true },
+      options: { ...UNCLEJO, localOnly: true },
       deps: s.deps,
     })
     expect(result.ok).toBe(true)
@@ -233,7 +311,7 @@ describe('runPackage', () => {
     const s = setup({ describe: '1a2b3c4', info: { ...INFO, version: '0.0.1' } })
     const result = flow.runPackage({
       env: 'production',
-      options: { localOnly: true },
+      options: { ...UNCLEJO, localOnly: true },
       deps: s.deps,
     })
     expect(result.ok).toBe(false)

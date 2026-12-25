@@ -327,7 +327,7 @@ async function makeRelease(ctx, plan, { mode, yes }) {
   }
   const stage = mode === 'rc' ? 'staging' : 'production'
   deps.log(
-    `\nSELESAI ${tag}. Selanjutnya: "git switch --detach ${tag}", jalankan "npm run release:pack -- ${stage}", lalu "git switch main".`,
+    `\nSELESAI ${tag}. Selanjutnya: "git switch --detach ${tag}", jalankan "npm run release:pack -- ${stage} <nama klien>" (daftarnya di scripts/deploy/clients.json), lalu "git switch main".`,
   )
 }
 

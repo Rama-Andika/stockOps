@@ -7,14 +7,16 @@ import { packageName, versionProblems } from './package-rules.mjs'
 
 /**
  * @typedef {{ ok: boolean, file: string, name: string, version: string, basePath: string }} PackageResult
- * @typedef {{ skipBuild?: boolean, localOnly?: boolean, basePath?: string }} PackageOptions
+ * @typedef {{ skipBuild?: boolean, localOnly?: boolean, client?: string, basePath?: string }} PackageOptions
+ * @typedef {Record<string, { staging?: string, production?: string }>} ClientList
  * @typedef {{ version: string, buildTime: string, mode: string, basePath: string, tenantSlug: string }} BuildInfo
  * @typedef {{
  *   now: () => Date,
  *   log: (line: string) => void,
  *   git: { describe: () => string, isDirty: () => boolean },
  *   readPackageVersion: () => string,
- *   build: (env: string, basePath: string | undefined) => boolean,
+ *   readClients: () => ClientList,
+ *   build: (env: string, basePath: string) => boolean,
  *   readBuildInfo: () => BuildInfo | null,
  *   checkBuild: (expected: { version: string, mode: string, basePath: string }) => { problems: string[], precacheCount: number },
  *   makePackage: (name: string) => { file: string, sizeBytes: number },
@@ -23,6 +25,52 @@ import { packageName, versionProblems } from './package-rules.mjs'
 
 /** A failure with a message for the person. */
 class PackageError extends Error {}
+
+/**
+ * The base path to build with: the client's path from the list, or the one typed with --base-path.
+ * Exactly one of the two must be given. Without this the build would silently take
+ * STOCKOPS_BASE_PATH from an env file on this computer, and a PDT names its local database after
+ * that path, so a wrong one hides the receipts it has not sent yet.
+ *
+ * @param {'staging' | 'production'} env
+ * @param {PackageOptions} options
+ * @param {() => ClientList} readClients
+ * @returns {string}
+ */
+function requestedBasePath(env, { client, basePath }, readClients) {
+  if (client !== undefined && basePath !== undefined) {
+    throw new PackageError('isi salah satu: nama klien atau --base-path, jangan keduanya')
+  }
+  if (basePath !== undefined) {
+    // An empty value would build for "/" without a word.
+    if (basePath.trim() === '') throw new PackageError('--base-path tidak boleh kosong')
+    return basePath
+  }
+  if (client === undefined) {
+    throw new PackageError('isi salah satu: nama klien atau --base-path')
+  }
+  /** @type {ClientList} */
+  let clients
+  try {
+    clients = readClients()
+  } catch {
+    throw new PackageError(
+      'scripts/deploy/clients.json tidak bisa dibaca atau bukan JSON yang valid',
+    )
+  }
+  if (!Object.hasOwn(clients, client)) {
+    throw new PackageError(
+      `klien "${client}" tidak ada di scripts/deploy/clients.json; yang terdaftar: ${Object.keys(clients).join(', ')}`,
+    )
+  }
+  const path = clients[client]?.[env]
+  if (!path) {
+    throw new PackageError(
+      `klien "${client}" belum punya alamat ${env} di scripts/deploy/clients.json`,
+    )
+  }
+  return path
+}
 
 /**
  * Builds the app for one environment, checks the build, and makes the package (.tgz) to upload to a
@@ -44,6 +92,7 @@ export function runPackage({ env, options = {}, deps }) {
     if (env !== 'staging' && env !== 'production') {
       throw new PackageError('lingkungan harus staging atau production')
     }
+    const basePath = requestedBasePath(env, options, deps.readClients)
     const buildVersion = deps.git.describe()
     /** @type {string} */
     let packageVersion
@@ -63,14 +112,14 @@ export function runPackage({ env, options = {}, deps }) {
       throw new PackageError(`versi ini tidak bisa dipaketkan:\n  - ${problems.join('\n  - ')}`)
     }
     result.version = buildVersion
-    log(`  lingkungan ${env}, versi ${buildVersion}`)
+    log(`  lingkungan ${env}, versi ${buildVersion}, base path ${normalizeBasePath(basePath)}`)
 
     heading('Build')
     if (options.skipBuild) {
       log('  dilewati (--skip-build): dist/ yang ada dipakai')
     } else {
       log(`  membangun untuk mode ${env} ...`)
-      if (!deps.build(env, options.basePath)) throw new PackageError('build gagal')
+      if (!deps.build(env, basePath)) throw new PackageError('build gagal')
       // The build can rewrite a tracked file (for example src/routeTree.gen.ts). A package must
       // come from exactly the commit of the tag, so a build that changed the tree is refused.
       if (options.localOnly !== true && deps.git.isDirty()) {
@@ -97,9 +146,9 @@ export function runPackage({ env, options = {}, deps }) {
         `build di dist/ berversi "${info.version}", sedangkan package.json berversi "${packageVersion}"; dist/ berasal dari commit lain, build ulang tanpa --skip-build`,
       )
     }
-    if (options.basePath !== undefined && normalizeBasePath(options.basePath) !== info.basePath) {
+    if (normalizeBasePath(basePath) !== info.basePath) {
       throw new PackageError(
-        `build di dist/ memakai base path "${info.basePath}", sedangkan yang diminta "${normalizeBasePath(options.basePath)}"; build ulang tanpa --skip-build`,
+        `build di dist/ memakai base path "${info.basePath}", sedangkan yang diminta "${normalizeBasePath(basePath)}"; build ulang tanpa --skip-build`,
       )
     }
     const check = deps.checkBuild({
@@ -146,11 +195,10 @@ export function runPackage({ env, options = {}, deps }) {
       log('       mkdir <folder deploy>')
       log(`       tar -xzf ${name} -C <folder deploy>`)
       log(
-        '  3. Siapkan file env di folder itu: salin dari folder rilis sebelumnya, atau buat dari .env.example (nama: stockops.env atau .env.<mode>).',
+        '  3. Siapkan stockops.env di luar folder rilis (contoh isinya: stockops.env.example di paket).',
       )
       log('  4. Pasang dependensi produksi: npm ci --omit=dev')
-      log(`  5. Jalankan: npm run serve:${env}`)
-      log('  Server dengan Docker: ikuti docs/deploy.md (docker-compose.yml ada di paket ini).')
+      log('  5. Jalankan lewat Docker atau systemd; langkah lengkapnya ada di docs/deploy.md.')
       log(
         '  Rollback: jalankan lagi folder rilis sebelumnya (jangan menghapusnya sebelum rilis baru terbukti sehat).',
       )

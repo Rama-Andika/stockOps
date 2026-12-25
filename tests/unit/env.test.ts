@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   assertDistinctAppIdx,
@@ -41,6 +43,19 @@ describe('assertProductionSecrets', () => {
     expect(() =>
       assertProductionSecrets(envWith('ganti-dengan-kunci-rahasia-anda'), RAW_OK),
     ).toThrow(/CREDENTIAL_HMAC_SECRET/)
+  })
+
+  it('menolak kunci contoh di stockops.env.example, supaya kunci yang lupa diisi tidak dipakai', () => {
+    const example = readFileSync(
+      fileURLToPath(new URL('../../stockops.env.example', import.meta.url)),
+      'utf8',
+    )
+    const secret = /^CREDENTIAL_HMAC_SECRET=(.*)$/m.exec(example)?.[1] ?? ''
+    expect(secret).not.toBe('')
+    expect(() => assertProductionSecrets(envWith(secret), RAW_OK)).toThrow(/CREDENTIAL_HMAC_SECRET/)
+    // Compose forces NODE_ENV itself; under systemd a line here would override the unit file and
+    // could switch the production checks off.
+    expect(example).not.toMatch(/^NODE_ENV=/m)
   })
 
   it('menolak secret yang terlalu pendek', () => {

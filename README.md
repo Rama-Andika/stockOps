@@ -66,6 +66,12 @@ npm start              # http://localhost:3000 (https bila TLS_CERT_FILE & TLS_K
 > konsol server. Setelah mengubah `.env`, jalankan ulang `npm start` dari **folder root proyek** (di sanalah
 > `.env` dibaca). Gunakan user database khusus (bukan `root`) dengan password tidak kosong.
 
+> **Jangan membuat `.env.production` atau `.env.staging` di laptop.** `npm start` dan `npm run build`
+> membaca `.env.<mode>` lebih dulu daripada `.env`, dan mode bawaannya `production`, sehingga file
+> seperti itu diam-diam membelokkan laptop ke database lain. Pengaturan server hanya ditulis di
+> `stockops.env` di server (contoh: `stockops.env.example`; langkahnya di
+> [docs/deploy.md](docs/deploy.md)).
+
 Menghapus data demo: `npm run db:seed:clean`.
 
 > **Catatan DB:** `.env` menunjuk database `demo`. Satu-satunya perubahan struktur pada tabel admin
@@ -499,36 +505,15 @@ rollback, dan cara pindah dari container buatan tangan ada di
 [docs/deploy.md](docs/deploy.md). Folder `logs` di samping
 `stockops.env` dibuat sekali (`mkdir <folder deploy>/logs`) sebelum `up` pertama.
 
-**Tanpa Docker.** Jalankan `npm run serve:staging` atau `serve:production` di bawah pengelola proses
-yang merotasi standard output. Contoh unit systemd (**belum diuji di server**; sesuaikan path dan
-lokasi `node`):
-
-```ini
-[Unit]
-Description=StockOps (staging)
-After=network.target
-
-[Service]
-User=oxy
-WorkingDirectory=/home/oxy/web-server/oxy-stockops-staging-5005/releases/<rilis>
-EnvironmentFile=/home/oxy/web-server/oxy-stockops-staging-5005/stockops.env
-Environment=NODE_ENV=production
-ExecStart=/usr/bin/node scripts/serve.mjs
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Isi `stockops.env` memuat `APP_ENV=staging` (atau `production`) dan, bila ingin berkas log,
-`LOG_TO_FILE=1` dengan `LOG_DIR` berupa path absolut yang bisa ditulis `User` di atas. Jangan
-menjalankan server dengan `nohup node ... > out.log`: berkas itu tumbuh tanpa batas karena standard
-output tidak dirotasi oleh aplikasi.
+**Tanpa Docker.** Aplikasi dijalankan sebagai layanan systemd (Linux) dengan `stockops.env` yang
+sama. Unit dan langkahnya ada di
+[docs/deploy.md](docs/deploy.md#tanpa-docker-systemd). Jangan menjalankan server dengan
+`nohup node ... > out.log`: berkas itu tumbuh tanpa batas karena standard output tidak dirotasi oleh
+aplikasi.
 
 ### 6.5 Beban sinkron, batas login, dan indeks
 
-**Banyak PDT mengirim bersamaan.** Satu sesi penerimaan memegang 3 koneksi database selama berjalan (dua kunci bernama dan satu transaksi), dan pool berisi 15 koneksi. Karena itu sesi diproses paling banyak 3 sekaligus per proses; sesi lain mengantre, lebih lambat tetapi tidak gagal. Tanpa antrean, 8 push bersamaan memakan 20 detik dan separuhnya gagal, dan 12 push bersamaan gagal semua. Satu server MariaDB yang dipakai beberapa tenant harus punya `max_connections` di atas jumlah tenant x 15 (periksa dengan `SHOW VARIABLES LIKE 'max_connections'`). Baris log `push selesai` memuat `durationMs` (lama satu push) dan `waitedMs` (lama sesinya mengantre); ukuran satu push (sampai 200 sesi) baru diturunkan bila angka itu dari push nyata mendekati batas waktu nginx.
+**Banyak PDT mengirim bersamaan.** Satu sesi penerimaan memegang 3 koneksi database selama berjalan (dua kunci bernama dan satu transaksi), dan pool berisi 15 koneksi. Karena itu sesi diproses paling banyak 3 sekaligus per proses; sesi lain mengantre, lebih lambat tetapi tidak gagal. Tanpa antrean, 8 push bersamaan memakan 20 detik dan separuhnya gagal, dan 12 push bersamaan gagal semua. Satu server MariaDB yang dipakai beberapa tenant harus punya `max_connections` di atas jumlah tenant x 15 (periksa dengan `SHOW VARIABLES LIKE 'max_connections'`). Baris log `push selesai` memuat `durationMs` (lama satu push) dan `waitedMs` (lama sesinya mengantre); ukuran satu push (sampai 200 sesi) baru diturunkan bila angka itu dari push nyata mendekati batas waktu Nginx atau httpd.
 
 **Satu dokumen besar.** Penerimaan transfer menulis stok secara berkelompok (500 baris per perintah). Terukur 5000 baris dengan semua barang berselisih: sekitar 4,5 detik di MariaDB 10.4 dan 2 detik di MySQL 5.7, sebelumnya 29 dan 44 detik, di atas batas tunggu 30 detik perangkat.
 

@@ -7,8 +7,8 @@ import { REQUIRED_BUILD_FILES } from './bundle-check.mjs'
  * What goes into a package, relative to the project root. The server only needs the built app, the
  * server script and the helpers it imports, and package.json + package-lock.json so that
  * `npm ci --omit=dev` can install the production dependencies. docker-compose.yml is for servers
- * that run the app in Docker (docs/deploy.md). No .env file ever goes in: the
- * secrets live on the server.
+ * that run the app in Docker (docs/deploy.md). No file with real settings (.env, stockops.env)
+ * ever goes in: the secrets live on the server. stockops.env.example only shows what to write.
  */
 export const PAYLOAD = [
   'dist',
@@ -17,7 +17,7 @@ export const PAYLOAD = [
   'scripts/lib/load-env.mjs',
   'package.json',
   'package-lock.json',
-  '.env.example',
+  'stockops.env.example',
   'docker-compose.yml',
   'scripts/lib/request-id.mjs',
   'scripts/lib/http-guards.mjs',
@@ -35,7 +35,7 @@ export const PAYLOAD_REQUIRED_FILES = [
   'scripts/lib/pdt-columns.mjs',
   'package.json',
   'package-lock.json',
-  '.env.example',
+  'stockops.env.example',
   'docker-compose.yml',
 ]
 

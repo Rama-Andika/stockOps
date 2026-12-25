@@ -23,6 +23,7 @@ function fillProject() {
   put('.env', 'DB_PASSWORD=rahasia')
   put('.env.production', 'DB_PASSWORD=rahasia')
   put('.env.staging', 'DB_PASSWORD=rahasia')
+  put('stockops.env', 'DB_PASSWORD=rahasia')
   put('src/app/shell.tsx')
   put('tests/unit/ids.test.ts')
   put('scripts/lib/test-db.mjs')
@@ -98,7 +99,7 @@ describe('package-release', () => {
       'scripts/lib/http-guards.mjs',
       'package.json',
       'package-lock.json',
-      '.env.example',
+      'stockops.env.example',
       'docker-compose.yml',
     ]) {
       expect(entries, file).toContain(file)
@@ -113,6 +114,7 @@ describe('package-release', () => {
       '.env',
       '.env.production',
       '.env.staging',
+      'stockops.env',
       'src/app/shell.tsx',
       'tests/unit/ids.test.ts',
       'scripts/lib/test-db.mjs',

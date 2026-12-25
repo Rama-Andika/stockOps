@@ -87,7 +87,7 @@ describe('runRelease', () => {
       expect(s.releaseItCalls).toEqual([
         ['--config', '.release-it.no-changelog.json', '0.1.0-rc.1', '--ci'],
       ])
-      expect(s.text()).toContain('release:pack -- staging')
+      expect(s.text()).toContain('release:pack -- staging <nama klien>')
     })
 
     it('makes v0.1.0 in stable mode even when an rc tag exists, without a changelog entry', async () => {
@@ -97,7 +97,7 @@ describe('runRelease', () => {
       expect(s.releaseItCalls).toEqual([
         ['--config', '.release-it.no-changelog.json', '0.1.0', '--ci'],
       ])
-      expect(s.text()).toContain('release:pack -- production')
+      expect(s.text()).toContain('release:pack -- production <nama klien>')
     })
 
     it('numbers the next candidate when v0.1.0-rc.1 already exists', async () => {

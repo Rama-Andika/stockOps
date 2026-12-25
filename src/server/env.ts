@@ -24,7 +24,6 @@ export interface ServerEnv {
   pdtAppIdx: number
   credentialHmacSecret: string
   sessionTtlDays: number
-  credentialTtlDays: number
   receivePrefix: string
 }
 
@@ -39,7 +38,6 @@ export const serverEnv: ServerEnv = {
   pdtAppIdx: readInt('PDT_APP_ID_INDEX', 2),
   credentialHmacSecret: readString('CREDENTIAL_HMAC_SECRET', 'stockops-dev-secret'),
   sessionTtlDays: readInt('SESSION_TTL_DAYS', 7),
-  credentialTtlDays: readInt('CREDENTIAL_TTL_DAYS', 30),
   receivePrefix: readString('RECEIVE_DOC_PREFIX', 'IN'),
 }
 

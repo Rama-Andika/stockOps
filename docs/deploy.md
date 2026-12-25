@@ -19,6 +19,7 @@ Selalu ke **staging** (tempat uji coba) dulu. Setelah dicoba dan benar, baru ke 
 | Folder di server | `/home/oxy/web-server/oxy-stockops-staging-5005` | belum ada, lihat [Produksi](#produksi) |
 | Nama proyek Docker | `stockops-staging-5005` | `stockops-production` |
 | Database | `oxysystem_unclejo_trial` | `oxysystem_unclejo` |
+| Nama klien di perintah paket | `unclejo` | `unclejo` |
 
 Alamat server dan folder berasal dari catatan 3 Desember 2026. Kalau user SSH Anda bukan `oxy`,
 ganti `oxy@` di perintah bawah.
@@ -82,10 +83,11 @@ Kalau jalurnya `fast` (hanya perbaikan kecil):
 npm run release
 ```
 
-**A7.** Buat paket staging. Di akhir harus muncul `PAKET SIAP`.
+**A7.** Buat paket staging. Di akhir harus muncul `PAKET SIAP`. Kata `unclejo` adalah nama klien;
+alamatnya diambil dari `scripts/deploy/clients.json`.
 
 ```powershell
-npm run release:pack -- staging
+npm run release:pack -- staging unclejo
 ```
 
 **A8.** Kembalikan akun GitHub.
@@ -195,7 +197,8 @@ Selesai. Jangan hapus folder versi lama dulu; itu cadangan Anda.
 ## Pertama kali saja
 
 Server butuh file `stockops.env` berisi pengaturan dan password. File ini dibuat sekali dan dipakai
-semua versi berikutnya.
+semua versi berikutnya. Penjelasan tiap baris ada di `stockops.env.example`, yang ikut di dalam
+paket. Hanya file di server inilah yang menyimpan password; laptop tidak perlu menyimpannya.
 
 Cari file pengaturan dari pemasangan lama, supaya password dan kunci rahasianya bisa disalin:
 
@@ -222,7 +225,6 @@ Isi seperti ini, ganti tiga nilai bertanda `<...>`:
 PORT=<angka dari proxy_pass Nginx>
 TZ=Asia/Makassar
 APP_ENV=staging
-STOCKOPS_BASE_PATH=/oxy-stockops-unclejo.staging
 
 DB_HOST=host.docker.internal
 DB_PORT=3310
@@ -231,11 +233,6 @@ DB_PASSWORD=<password database>
 DB_NAME=oxysystem_unclejo_trial
 
 CREDENTIAL_HMAC_SECRET=<kunci rahasia dari file lama>
-ADMIN_APP_ID_INDEX=1
-PDT_APP_ID_INDEX=2
-SESSION_TTL_DAYS=7
-CREDENTIAL_TTL_DAYS=30
-RECEIVE_DOC_PREFIX=IN
 LOG_TO_FILE=1
 ```
 
@@ -248,6 +245,8 @@ chmod 600 /home/oxy/web-server/oxy-stockops-staging-5005/stockops.env
 > **Pakai kunci rahasia yang lama.** Kalau `CREDENTIAL_HMAC_SECRET` diganti, semua PDT harus login
 > online ulang. Kalau memang belum punya, buat yang baru di laptop dengan
 > `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+
+Sesudah itu, [cadangkan file ini](#cadangan-file-pengaturan).
 
 ---
 
@@ -339,7 +338,7 @@ gh auth switch --user solvastudio
 Lalu buat paket produksi (kalau tadi jalurnya `fast`, langsung ke sini):
 
 ```powershell
-npm run release:pack -- production
+npm run release:pack -- production unclejo
 ```
 
 Kemudian ulangi bagian B dan C dengan nilai produksi:
@@ -357,11 +356,260 @@ Pertama kali memasang produksi, tambahan yang diperlukan:
 
 1. Buat foldernya: `mkdir -p /home/oxy/web-server/oxy-stockops-production`
 2. Buat `stockops.env` di folder itu seperti di [Pertama kali saja](#pertama-kali-saja), dengan
-   `APP_ENV=production`, `STOCKOPS_BASE_PATH=/oxy-stockops-unclejo`,
-   `DB_NAME=oxysystem_unclejo`, **port yang berbeda** dari staging, dan **kunci rahasia yang
-   berbeda** dari staging.
+   `APP_ENV=production`, `DB_NAME=oxysystem_unclejo`, **port yang berbeda** dari staging, dan
+   **kunci rahasia yang baru** (jangan memakai kunci staging). Cek port yang sudah terpakai dengan
+   `docker ps`. Sesudah itu, [cadangkan file ini](#cadangan-file-pengaturan).
 3. Tambahkan blok produksi di Nginx: salin blok staging, ganti alamat dan port-nya. Selalu jalankan
    `sudo nginx -t` sebelum `sudo systemctl reload nginx`, karena Nginx itu juga melayani situs lain.
+
+---
+
+## Klien baru
+
+Alamat sub-folder ditentukan klien. **Sekali dipakai PDT, alamat itu tidak boleh diubah**: data di
+PDT disimpan berdasarkan alamatnya, jadi penerimaan yang belum terkirim tidak akan terlihat lagi.
+
+**Cek dulu sistem servernya**, sebelum menjanjikan pemasangan:
+
+```bash
+uname -r; cat /etc/os-release
+```
+
+Node.js 22 dibuat untuk Linux dengan kernel 4.18 dan glibc 2.28 ke atas (mis. Ubuntu 20.04 atau
+AlmaLinux 8). Di server yang lebih lama, seperti CentOS 7:
+
+- **tanpa Docker tidak bisa** dijalankan;
+- **dengan Docker tidak didukung resmi**: mungkin jalan, jadi coba dulu sebelum menyanggupi.
+
+CentOS 7 sendiri sudah tidak mendapat pembaruan keamanan; sampaikan itu ke klien.
+
+Cara biasa (klien dicatat di repo):
+
+1. Tambahkan klien di `scripts/deploy/clients.json`. Alamat ditulis dengan garis miring di depan,
+   hanya huruf kecil, angka, titik, dan tanda hubung, dan tidak boleh sama dengan alamat lain:
+
+   ```json
+   "namaklien": { "staging": "/alamat.staging", "production": "/alamat" }
+   ```
+
+2. Tulis juga klien dan alamat yang sama di `tests/unit/deploy-clients.test.ts`, di bagian
+   `never changes a path`. Tes itu gagal selama belum ditulis, dan sesudahnya mencegah alamatnya
+   berubah tanpa sengaja.
+3. Jalankan tes, lalu commit.
+
+   ```powershell
+   npx vitest run tests/unit/deploy-clients.test.ts
+   ```
+
+4. Buat rilis baru (bagian A). Ini perlu karena paket server hanya bisa dibuat dari rilis bertag,
+   dan daftar klien ikut di dalam rilis.
+5. Buat paketnya: `npm run release:pack -- staging namaklien`.
+
+Kalau butuh paket dari rilis yang sudah ada, tanpa rilis baru, ganti nama klien dengan
+`--base-path` (tanpa garis miring di depan). Periksa ejaannya dua kali, karena tidak ada yang
+mengoreksi:
+
+```powershell
+npm run release:pack -- staging --base-path alamat.staging
+```
+
+Di server klien, tiap pemasangan punya **sendiri**: folder, `stockops.env`, port, nama proyek
+Docker, kunci rahasia, dan database. Itu berlaku juga kalau beberapa klien menumpang di satu server.
+
+### Nginx di server baru
+
+Kalau server klien memakai httpd (Apache), lewati bagian ini dan ikuti
+[httpd di server baru](#httpd-apache-di-server-baru).
+
+Nginx meneruskan alamat web ke aplikasi. Tiap pemasangan butuh satu blok, diletakkan **di dalam**
+blok `server { ... }` yang melayani https untuk domain klien. Ganti `<alamat>` (sama dengan di
+`clients.json`, tanpa garis miring di depan) dan `<port>` (sama dengan `PORT` di `stockops.env`):
+
+```nginx
+location ^~ /<alamat>/ {
+    proxy_pass http://127.0.0.1:<port>;
+    proxy_set_header Host $host;
+    client_max_body_size 40m;
+}
+```
+
+- Jangan hapus `^~`. Tanpa itu, aturan file `.js` atau `.css` milik situs lain di server yang sama
+  bisa mengambil alih, dan aplikasi tampil sebagai halaman kosong.
+- `client_max_body_size` **wajib**: bawaan Nginx hanya `1m`, sedangkan PDT bisa mengirim sampai
+  32 MB sekaligus. Kiriman yang ditolak dicoba lagi dengan isi yang sama, jadi tidak pernah masuk.
+- Jangan menambahkan `/` atau apa pun sesudah `<port>` di `proxy_pass`. Aplikasi butuh alamat
+  lengkapnya; tanpa itu halaman utama berputar-putar dan tidak terbuka.
+
+Periksa dulu, lalu muat ulang:
+
+```bash
+sudo nginx -t
+```
+
+```bash
+sudo systemctl reload nginx
+```
+
+### httpd (Apache) di server baru
+
+Sama tugasnya dengan Nginx: meneruskan alamat web ke aplikasi. Tiap pemasangan butuh satu blok,
+diletakkan **di dalam** blok `<VirtualHost *:443>` domain klien. Cari file yang memuatnya:
+
+```bash
+grep -rn "VirtualHost" /etc/httpd/
+```
+
+Ganti `<alamat>` (sama dengan di `clients.json`, tanpa garis miring di depan) dan `<port>` (sama
+dengan `PORT` di `stockops.env`):
+
+```apache
+<Location "/<alamat>">
+    ProxyPass "http://127.0.0.1:<port>/<alamat>"
+    ProxyPreserveHost On
+</Location>
+```
+
+- Jangan menambahkan garis miring di akhir `<alamat>`. Dengan bentuk di atas, alamat tanpa garis
+  miring di ujung juga sampai ke aplikasi.
+- Alamat di `ProxyPass` harus diakhiri `<alamat>` yang sama, supaya aplikasi menerima alamat
+  lengkapnya.
+- Batas ukuran kiriman tidak perlu diatur: httpd tidak membatasi kiriman yang diteruskan (PDT bisa
+  mengirim sampai 32 MB sekaligus). Kalau tetap muncul `413`, biasanya ada modul keamanan seperti
+  `mod_security`; minta pengelola server menaikkan batasnya.
+
+Pastikan modul penerus alamat aktif. Harus muncul `proxy_module` dan `proxy_http_module`:
+
+```bash
+httpd -M | grep proxy
+```
+
+Di server keluarga Red Hat (CentOS, AlmaLinux, Rocky), pengaman bawaan bernama SELinux bisa melarang
+web server menghubungi aplikasi, sehingga muncul `503`. Perintah berikut mengizinkannya untuk
+seluruh web server, jadi minta persetujuan pengelola server dulu (berlaku juga kalau memakai Nginx):
+
+```bash
+sudo setsebool -P httpd_can_network_connect 1
+```
+
+Periksa dulu, lalu muat ulang:
+
+```bash
+sudo apachectl configtest
+```
+
+```bash
+sudo systemctl reload httpd
+```
+
+Di Ubuntu atau Debian namanya `apache2`: filenya di `/etc/apache2/`, modul dinyalakan dengan
+`sudo a2enmod proxy proxy_http`, dan muat ulangnya `sudo systemctl reload apache2`.
+
+---
+
+## Tanpa Docker (systemd)
+
+Dipakai kalau server klien tidak punya Docker. Hanya Linux. **Langkah ini belum pernah diuji di
+server sungguhan**; coba dulu di staging.
+
+Syarat: Node.js 22.12 atau lebih baru sudah dipasang oleh pemilik server, dan ada Nginx atau httpd yang
+melayani https di depan aplikasi. Pengaturannya ada di [Nginx di server baru](#nginx-di-server-baru)
+atau [httpd di server baru](#httpd-apache-di-server-baru).
+
+Susunan folder (ganti `<folder deploy>` dengan path lengkapnya):
+
+```text
+<folder deploy>/
+  stockops.env      pengaturan, chmod 600
+  logs/             berkas log
+  releases/<rilis>/ isi paket, satu folder per versi
+  current           penunjuk ke rilis yang dipakai
+```
+
+`stockops.env` dibuat dari `stockops.env.example`. Bedanya dengan Docker: `DB_HOST=127.0.0.1`
+(kalau database di server yang sama), dan `LOG_DIR=<folder deploy>/logs`.
+
+Pasang versi baru, dijalankan di `<folder deploy>`:
+
+```bash
+REL=$(date +%Y%m%d-%H%M)
+```
+
+```bash
+mkdir -p logs releases/$REL
+```
+
+```bash
+tar -xzf paket.tgz -C releases/$REL
+```
+
+```bash
+(cd releases/$REL && npm ci --omit=dev)
+```
+
+```bash
+ln -sfn releases/$REL current
+```
+
+Tiap pemasangan punya **nama layanan sendiri**: `stockops-<klien>-<lingkungan>`, misalnya
+`stockops-unclejo-staging`. Nama yang sama akan menimpa pemasangan lain di server itu. Ganti
+`<klien>` dan `<lingkungan>` di nama file, di isinya, dan di semua perintah di bawah.
+
+Pertama kali saja, buat file `/etc/systemd/system/stockops-<klien>-<lingkungan>.service` (butuh hak
+`sudo`):
+
+```ini
+[Unit]
+Description=StockOps (<klien> <lingkungan>)
+After=network.target
+
+[Service]
+User=<user server>
+WorkingDirectory=<folder deploy>/current
+EnvironmentFile=<folder deploy>/stockops.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node scripts/serve.mjs
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Lokasi `node` bisa berbeda; cek dengan `which node`.
+
+```bash
+sudo systemctl daemon-reload
+```
+
+```bash
+sudo systemctl enable stockops-<klien>-<lingkungan>
+```
+
+Setiap ganti versi (termasuk yang pertama), nyalakan ulang lalu lihat catatannya:
+
+```bash
+sudo systemctl restart stockops-<klien>-<lingkungan>
+```
+
+```bash
+journalctl -u stockops-<klien>-<lingkungan> -n 50 --no-pager
+```
+
+Kembali ke versi lama: jalankan `ln -sfn releases/<rilis lama> current`, lalu `restart`.
+
+Tanpa Docker, aplikasi menerima koneksi dari semua jaringan server. Tutup port-nya di firewall
+supaya hanya web server (Nginx atau httpd) yang bisa mengaksesnya.
+
+Jangan menjalankan aplikasi dengan `nohup` atau `npm start` biasa: ia tidak menyala lagi setelah
+server restart, dan berkas keluarannya tumbuh tanpa batas.
+
+---
+
+## Cadangan file pengaturan
+
+Kalau server rusak atau diganti, `stockops.env` ikut hilang. Simpan salinannya di password manager,
+**satu catatan per klien per lingkungan**, dan perbarui setiap kali isinya berubah. Jangan menyimpan
+salinannya di folder proyek, di chat, atau di email.
 
 ---
 
@@ -375,7 +623,10 @@ Pertama kali memasang produksi, tambahan yang diperlukan:
 | `APP_UID is not set` | C6 terlewat | jalankan C6, ulangi |
 | `port is already allocated` | container lama masih menyala | `docker ps`, lalu `docker stop <nama>` |
 | Gagal `mount` folder `logs` | folder `logs` belum ada | jalankan C4 |
-| Halaman `404` | `STOCKOPS_BASE_PATH` di `stockops.env` tidak sama dengan paket | samakan, lalu ulangi C9 |
+| Halaman `404` | alamat di paket tidak sama dengan alamat di Nginx atau httpd, atau `stockops.env` memuat `STOCKOPS_BASE_PATH` yang berbeda | hapus baris `STOCKOPS_BASE_PATH` lalu ulangi C9; kalau masih 404, buat paket dengan nama klien yang benar |
+| `GAGAL: isi salah satu: nama klien atau --base-path` | perintah paket tidak menyebut klien | tambahkan nama klien, mis. `unclejo` |
+| `GAGAL: klien "..." tidak ada di scripts/deploy/clients.json` | salah ketik, atau klien belum dicatat | lihat [Klien baru](#klien-baru) |
+| Halaman `503` di server httpd | aplikasi tidak menyala, atau SELinux melarang web server menghubunginya | cek log aplikasi; lihat [httpd di server baru](#httpd-apache-di-server-baru) |
 | Login gagal, log menulis `Konfigurasi produksi tidak aman` | kunci rahasia lemah, atau data database kosong | perbaiki `stockops.env`, lalu ulangi C9 |
 | PDT menampilkan `Server belum siap menerima dokumen` | kolom database belum terpasang | lihat [Kolom database milik StockOps](#kolom-database-milik-stockops) |
 | Sudah mengubah `stockops.env` tapi tidak berpengaruh | pengaturan hanya dibaca saat container dibuat | ulangi C9 (`restart` saja tidak cukup) |

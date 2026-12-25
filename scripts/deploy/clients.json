@@ -1,0 +1,6 @@
+{
+  "unclejo": {
+    "staging": "/oxy-stockops-unclejo.staging",
+    "production": "/oxy-stockops-unclejo"
+  }
+}
